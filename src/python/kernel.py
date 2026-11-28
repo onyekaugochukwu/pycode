@@ -133,11 +133,90 @@ def _show_figures(*args, **kwargs):
     plt.close("all")
 
 
-class _PyplotHook:
-    """Makes plt.show() send figures to pycode instead of doing nothing."""
+def _need_pyarrow():
+    """Imports pyarrow, loading it first if pycode hasn't yet (it loads on demand)."""
+    try:
+        import pyarrow  # noqa: F401
+        return
+    except ImportError:
+        pass
+    from pyodide.ffi import can_run_sync, run_sync
+    import pyodide_js
+
+    if not can_run_sync():
+        raise ImportError("Parquet support needs pyarrow: add `import pyarrow` at the top of your code and run it again.")
+    run_sync(pyodide_js.loadPackage("pyarrow", messageCallback=lambda *_: None))
+
+
+def _patch_polars(pl):
+    """The browser build of Polars has no Parquet reader or writer of its own.
+    Route Polars' Parquet functions through pyarrow, so normal Polars code works."""
+    try:
+        from polars.polars import PyLazyFrame
+
+        if hasattr(PyLazyFrame, "new_from_parquet"):
+            return
+    except Exception:
+        pass
+    import functools
+
+    orig_read = pl.read_parquet
+
+    @functools.wraps(orig_read)
+    def read_parquet(source, *args, columns=None, n_rows=None, use_pyarrow=True, **kwargs):
+        _need_pyarrow()
+        import pyarrow.parquet as pq
+
+        if isinstance(source, (list, tuple)):
+            return pl.concat([read_parquet(s, columns=columns) for s in source]).head(n_rows) if n_rows else pl.concat([read_parquet(s, columns=columns) for s in source])
+        cols = columns if columns is None or isinstance(columns, (list, tuple)) else [columns]
+        df = pl.from_arrow(pq.read_table(source, columns=cols))
+        return df.head(n_rows) if n_rows is not None else df
+
+    @functools.wraps(pl.scan_parquet)
+    def scan_parquet(source, *args, n_rows=None, **kwargs):
+        return read_parquet(source, n_rows=n_rows).lazy()
+
+    orig_write = pl.DataFrame.write_parquet
+
+    @functools.wraps(orig_write)
+    def write_parquet(self, file, *args, **kwargs):
+        _need_pyarrow()
+        kwargs["use_pyarrow"] = True
+        for k in ("statistics", "row_group_size", "data_page_size", "partition_by", "partition_chunk_size_bytes", "storage_options", "credential_provider", "retries", "metadata", "mkdir"):
+            kwargs.pop(k, None)
+        return orig_write(self, file, *args, **kwargs)
+
+    def sink_parquet(self, path, *args, **kwargs):
+        return write_parquet(self.collect(), path, compression=kwargs.get("compression", "zstd"))
+
+    pl.read_parquet = read_parquet
+    pl.scan_parquet = scan_parquet
+    pl.DataFrame.write_parquet = write_parquet
+    pl.LazyFrame.sink_parquet = sink_parquet
+    try:
+        import polars.io as pio
+
+        pio.read_parquet = read_parquet
+        pio.scan_parquet = scan_parquet
+    except Exception:
+        pass
+
+
+def _patch_pyplot(module):
+    module.show = _show_figures
+
+
+_PATCHES = {"matplotlib.pyplot": _patch_pyplot, "polars": _patch_polars}
+
+
+class _ImportHook:
+    """Adjusts a few libraries for the browser right after they're imported:
+    plt.show() sends figures to pycode, and Polars gets working Parquet I/O."""
 
     def find_spec(self, name, path, target=None):
-        if name != "matplotlib.pyplot":
+        patch = _PATCHES.get(name)
+        if patch is None:
             return None
         sys.meta_path.remove(self)
         try:
@@ -150,13 +229,16 @@ class _PyplotHook:
 
         def exec_module(module):
             original(module)
-            module.show = _show_figures
+            try:
+                patch(module)
+            except Exception as e:  # never break the import itself
+                sys.stderr.write(f"pycode: could not adjust {name}: {e}\n")
 
         spec.loader.exec_module = exec_module
         return spec
 
 
-sys.meta_path.insert(0, _PyplotHook())
+sys.meta_path.insert(0, _ImportHook())
 
 
 # ---------------------------------------------------------------- errors

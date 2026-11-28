@@ -158,6 +158,8 @@ _m
 /** Loads packages a piece of code imports (pandas, numpy…) before running it. */
 async function loadImports(code: string) {
   try {
+    // Polars' Parquet functions use pyarrow in the browser (see kernel.py); load it up front when needed.
+    if (/\bpolars\b/.test(code) && /parquet/i.test(code)) code += '\nimport pyarrow\n';
     await py.loadPackagesFromImports(code, {
       messageCallback: (m: string) => {
         if (/^Loading|^Loaded/.test(m)) post({ type: 'event', event: 'status', data: { text: m } });

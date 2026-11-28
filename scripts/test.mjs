@@ -247,6 +247,7 @@ console.log('\nWeb build over http (like GitHub Pages)');
       '    except BaseException as e:',
       '        print("PQ", name, "FAIL", type(e).__name__, str(e).splitlines()[0][:150] if str(e) else "")',
       't("pl-write-native", lambda: df.write_parquet("a.parquet"))',
+      't("pl-roundtrip", lambda: pl.read_parquet("a.parquet").equals(df))',
       't("pl-write-pyarrow", lambda: df.write_parquet("b.parquet", use_pyarrow=True))',
       't("pl-read", lambda: pl.read_parquet("b.parquet").height)',
       't("pl-scan", lambda: pl.scan_parquet("b.parquet").select(pl.len()).collect().item())',
@@ -267,7 +268,13 @@ console.log('\nWeb build over http (like GitHub Pages)');
     check(`Polars reads CSV and groups (${((Date.now() - t0) / 1000).toFixed(1)}s incl. loading)`, /polars \d+ /.test(out) && /polars-groupby True/.test(out), out);
     check('DuckDB queries CSV files and Polars DataFrames', /duckdb True/.test(out) && /duckdb-on-polars True/.test(out), out);
     console.log(out.split('\n').filter((l) => l.startsWith('PQ')).map((l) => '      ' + l).join('\n'));
-    check('Parquet: write with pyarrow, read with Polars, pandas and DuckDB', ['pl-write-pyarrow', 'pl-read', 'pd-read', 'duck-read', 'duck-write'].every((n) => new RegExp(`PQ ${n} OK`).test(out)), out);
+    check('Polars Parquet: write_parquet, read_parquet, scan_parquet, sink_parquet', ['pl-write-native', 'pl-roundtrip', 'pl-write-pyarrow', 'pl-read', 'pl-scan', 'pl-sink'].every((n) => new RegExp(`PQ ${n} OK`).test(out)), out);
+    check('Parquet with pandas and DuckDB', ['pd-read', 'pd-write', 'duck-read', 'duck-write'].every((n) => new RegExp(`PQ ${n} OK`).test(out)), out);
+    // Without "parquet" in the code, pyarrow isn't preloaded: it must load on demand (JSPI).
+    await p.evaluate(() => window.pycode.python.call('write', '/workspace/lazy.py', 'import polars as pl\nfmt = "par" + "quet"\nr = getattr(pl, "read_" + fmt)("b." + fmt)\nprint("ondemand", r.height)\n'));
+    await typeTerm(p, 'python lazy.py');
+    const od = await waitTerm(p, /ondemand \d+|Error/, 120000);
+    check('pyarrow loads on demand for Polars Parquet', /ondemand 650/.test(od), od.slice(-500));
   } else {
     console.log('  - Polars/DuckDB/pyarrow not bundled here; skipping their tests');
   }
