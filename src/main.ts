@@ -1,0 +1,33 @@
+import { mount } from 'svelte';
+import './app.css';
+import App from './App.svelte';
+import { app } from './state.svelte';
+import { python } from './python/client';
+import { navigation } from './editor/setup';
+import { revealers } from './editor/models';
+import { terminal } from './terminal/instance';
+
+document.documentElement.dataset.theme = app.settings.theme;
+navigation.open = (path, line, column) => {
+  app.open(path);
+  setTimeout(() => revealers.get(path)?.(line, column), 300);
+};
+mount(App, { target: document.getElementById('app')! });
+app.start();
+
+// Hosted build: the service worker makes pycode work offline and enables
+// clean Ctrl+C / input() (it marks the page cross-origin isolated).
+if (import.meta.env.MODE !== 'single' && 'serviceWorker' in navigator && location.protocol.startsWith('http') && !import.meta.env.DEV) {
+  navigator.serviceWorker.register('./sw.js').then(() => {
+    // First visit: reload once so the page is served by the service worker.
+    if (!crossOriginIsolated && !sessionStorage.getItem('pycode:coi-reload')) {
+      navigator.serviceWorker.ready.then(() => {
+        sessionStorage.setItem('pycode:coi-reload', '1');
+        location.reload();
+      });
+    }
+  }).catch(() => {});
+}
+
+// Used by the automated tests and handy in the browser console.
+(window as any).pycode = { app, python, terminal };

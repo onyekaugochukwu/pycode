@@ -1,0 +1,69 @@
+name: Build and deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Download the Python packages that ship with pycode
+        run: npm run fetch-packages
+      - name: Make sure the data-science packages were downloaded
+        run: |
+          node -e "
+            const m = require('./vendor/packages/manifest.json');
+            const need = ['numpy', 'pandas', 'matplotlib', 'scipy', 'scikit_learn', 'statsmodels', 'pytest', 'atomicwrites'];
+            const have = Object.keys(m.files).map((f) => f.toLowerCase());
+            const missing = need.filter((n) => !have.some((f) => f.startsWith(n + '-')));
+            if (missing.length) { console.error('Missing packages:', missing.join(', ')); process.exit(1); }
+            console.log('All packages present');
+          "
+      - run: npm run check
+      - run: npm run build
+      - name: Run end-to-end tests in Chrome (hosted and single-file builds)
+        run: npm test
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+      - name: Upload test screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-screenshots
+          path: test-output/*.png
+          if-no-files-found: ignore
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - name: Keep the single-file version as a downloadable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pycode-single-file
+          path: dist/pycode.html
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,258 @@
+// End-to-end tests for both builds, in real Chrome.
+//   node scripts/test.mjs            (Chrome from CHROME_PATH or /usr/bin/google-chrome)
+// 1. dist/pycode.html opened from disk (file://), the way students double-click it.
+// 2. dist/ served over http, like GitHub Pages: service worker, isolation, offline.
+import puppeteer from 'puppeteer-core';
+import { createServer } from 'node:http';
+import { readFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
+import { resolve, join, extname } from 'node:path';
+
+mkdirSync('test-output', { recursive: true });
+const chrome = process.env.CHROME_PATH || '/usr/bin/google-chrome';
+const manifest = JSON.parse(readFileSync('vendor/packages/manifest.json', 'utf8'));
+const hasPandas = Object.values(manifest.files).some((n) => /^pandas-/.test(String(n))) || Object.keys(manifest.files).some((f) => /^pandas-/.test(f));
+const results = [];
+let failed = 0;
+function check(name, ok, detail = '') {
+  results.push({ name, ok });
+  if (!ok) failed++;
+  console.log(`${ok ? '  ✓' : '  ✗'} ${name}${!ok && detail ? `\n      ${String(detail).slice(0, 600).replace(/\n/g, '\n      ')}` : ''}`);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ['--no-sandbox'], protocolTimeout: 900000 });
+
+async function newPage(errors) {
+  const p = await browser.newPage();
+  await p.setViewport({ width: 1400, height: 900 });
+  p.on('pageerror', (e) => errors.push(e.message));
+  p.on('console', (m) => m.type() === 'error' && !/favicon|manifest|ERR_FILE_NOT_FOUND|net::/.test(m.text()) && errors.push(m.text()));
+  return p;
+}
+const ready = (p) => p.waitForFunction(() => window.pycode?.app.status === 'ready' && window.pycode.terminal.shell, { timeout: 180000 });
+const termText = (p) => p.evaluate(() => window.pycode.terminal.shell.text());
+async function waitTerm(p, re, timeout = 60000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeout) {
+    const t = await termText(p);
+    if (re.test(t)) return t;
+    await sleep(150);
+  }
+  return await termText(p);
+}
+async function typeTerm(p, text) {
+  await p.evaluate(() => {
+    window.pycode.app.panelOpen = true;
+    window.pycode.app.panel = 'terminal';
+  });
+  await sleep(100);
+  await p.focus('.xterm-helper-textarea');
+  await p.keyboard.type(text, { delay: 5 });
+  await p.keyboard.press('Enter');
+}
+
+/* ------------------------------------------------------------------ */
+console.log('\nSingle file (file://)');
+{
+  const errors = [];
+  const p = await newPage(errors);
+  const t0 = Date.now();
+  await p.goto('file://' + resolve('dist/pycode.html'));
+  await ready(p);
+  check(`starts (${((Date.now() - t0) / 1000).toFixed(1)}s)`, true);
+  await p.waitForFunction(() => window.pycode.app.tree['/workspace']?.some((f) => f.name === 'welcome.py'), { timeout: 20000 }).catch(() => {});
+  const top = await p.evaluate(() => (window.pycode.app.tree['/workspace'] ?? []).map((f) => f.name));
+  check('sample files are created', ['data', 'examples', 'notebooks', 'welcome.py'].every((n) => top.includes(n)), top);
+  check('opens on the welcome page, no tabs', await p.evaluate(() => !!document.querySelector('.welcome') && window.pycode.app.tabs.length === 0));
+
+  // Terminal: run a script that asks for input.
+  await typeTerm(p, 'python welcome.py');
+  let t = await waitTerm(p, /What is your name\?/);
+  check('input() prompt appears in the terminal', /What is your name\?/.test(t), t);
+  await p.keyboard.type('Ada');
+  await p.keyboard.press('Enter');
+  t = await waitTerm(p, /5 squared is 25/);
+  check('script output after input', /Hello, Ada!/.test(t) && /5 squared is 25/.test(t), t);
+
+  await typeTerm(p, 'ls');
+  t = await waitTerm(p, /welcome\.py[\s\S]*\$ $/);
+  check('ls', /notebooks/.test(t.split('$ ls').pop() ?? ''), t);
+  await typeTerm(p, 'echo hello from pycode > note.txt && cat note.txt');
+  t = await waitTerm(p, /cat note\.txt\s*\n.*hello from pycode/);
+  check('echo > file, &&, cat', /cat note\.txt\s*\nhello from pycode/.test(t), t);
+  await typeTerm(p, 'python -c "import sys; print(sys.version_info[:2])"');
+  t = await waitTerm(p, /\(3, \d+\)/);
+  check('python -c', /\(3, \d+\)/.test(t), t);
+  if (manifest.single.some((f) => /^atomicwrites-/.test(f))) {
+    await typeTerm(p, 'cd examples && pytest -q');
+    t = await waitTerm(p, /\d+ passed/, 120000);
+    check('pytest runs the example tests', /\d+ passed/.test(t), t.slice(-800));
+  } else {
+    console.log('  - pytest not fully bundled here; skipping the pytest test');
+    await typeTerm(p, 'cd examples');
+  }
+  await typeTerm(p, 'python -c "1/0"');
+  t = await waitTerm(p, /ZeroDivisionError/);
+  check('tracebacks show without pycode internals', /ZeroDivisionError/.test(t) && !/_pycode|pycode-kernel|pyodide/.test(t.split('1/0"').pop()), t.slice(-600));
+  await typeTerm(p, 'cd ..');
+
+  // Script editor: open, IntelliSense, lint, Run button.
+  await p.evaluate(() => window.pycode.python.call('write', '/workspace/demo.py', 'import json\n\nimport os\nprint(undefined_name)\n'));
+  await p.evaluate(() => window.pycode.app.refreshAll());
+  await p.evaluate(() => window.pycode.app.open('/workspace/demo.py'));
+  await p.waitForSelector('.view:not(.hidden) .monaco-editor', { timeout: 30000 });
+  await sleep(2500);
+  const problems = await p.evaluate(() => JSON.parse(JSON.stringify(window.pycode.app.problems['/workspace/demo.py'] ?? [])));
+  check('Ruff finds problems (F401 unused import, F821 undefined name)', problems.some((x) => x.code === 'F821') && problems.some((x) => x.code === 'F401'), JSON.stringify(problems));
+  await p.click('.view:not(.hidden) .monaco-editor .view-lines');
+  await p.keyboard.down('Control');
+  await p.keyboard.press('End');
+  await p.keyboard.up('Control');
+  await p.keyboard.type('json.du', { delay: 30 });
+  let suggest = '';
+  for (let i = 0; i < 60 && !/dumps/.test(suggest); i++) {
+    await sleep(250);
+    if (i === 20) {
+      await p.keyboard.down('Control');
+      await p.keyboard.press('Space');
+      await p.keyboard.up('Control');
+    }
+    suggest = await p.evaluate(() => document.querySelector('.view:not(.hidden) .suggest-widget')?.textContent ?? '');
+  }
+  check('IntelliSense suggests json.dumps', /dumps/.test(suggest), suggest);
+  await p.keyboard.press('Escape');
+  await p.evaluate(() => window.pycode.python.call('write', '/workspace/demo.py', 'print("ran", 6 * 7)\n'));
+  await p.evaluate(() => (window.pycode.app.fileChanged = (window.pycode.app.fileChanged || 0) + 1));
+  await sleep(800);
+  await p.click('.view:not(.hidden) .monaco-editor .view-lines');
+  await p.keyboard.press('F5');
+  t = await waitTerm(p, /ran 42/);
+  check('F5 runs the file in the terminal', /ran 42/.test(t), t.slice(-400));
+
+  // Notebook: run all, inline input, variables.
+  const nb = {
+    nbformat: 4, nbformat_minor: 5, metadata: { kernelspec: { name: 'python3', display_name: 'Python 3' } },
+    cells: [
+      { cell_type: 'markdown', id: 'm1', metadata: {}, source: '# Test notebook' },
+      { cell_type: 'code', id: 'c1', metadata: {}, execution_count: null, outputs: [], source: 'x = 21\nx * 2' },
+      { cell_type: 'code', id: 'c2', metadata: {}, execution_count: null, outputs: [], source: 'name = input("Name? ")\nprint(name.upper())' },
+      { cell_type: 'code', id: 'c3', metadata: {}, execution_count: null, outputs: [], source: 'class T:\n    def _repr_html_(self):\n        return "<b class=rich>rich html</b>"\nT()' },
+    ],
+  };
+  await p.evaluate((s) => window.pycode.python.call('write', '/workspace/test.ipynb', s), JSON.stringify(nb));
+  await p.evaluate(() => window.pycode.app.refreshAll());
+  await p.evaluate(() => window.pycode.app.open('/workspace/test.ipynb'));
+  await p.waitForSelector('.view:not(.hidden) .monaco-editor', { timeout: 30000 });
+  await sleep(1000);
+  const rendered = await p.evaluate(() => document.querySelector('.view:not(.hidden) h1')?.textContent);
+  check('markdown cells render', rendered === 'Test notebook', rendered);
+  const runAll = await p.evaluateHandle(() => [...document.querySelectorAll('.view:not(.hidden) button')].find((b) => /Run all/.test(b.textContent)));
+  await runAll.click();
+  await p.waitForSelector('.view:not(.hidden) form.input input', { timeout: 60000 }).catch(() => {});
+  const inp = await p.$('.view:not(.hidden) form.input input');
+  check('input() shows a box under the cell', !!inp);
+  if (inp) {
+    await inp.type('bob');
+    await p.keyboard.press('Enter');
+  }
+  await p.waitForFunction(() => /rich html/.test(document.querySelector('.view:not(.hidden)')?.textContent ?? ''), { timeout: 60000 }).catch(() => {});
+  const nbText = await p.evaluate(() => document.querySelector('.view:not(.hidden)').innerText);
+  check('cell results: last expression shown', /\b42\b/.test(nbText), nbText.slice(0, 600));
+  check('cell results: printed output after input', /BOB/.test(nbText), nbText.slice(0, 600));
+  check('cell results: rich HTML output', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) b.rich')));
+  const vars = await p.evaluate(() => window.pycode.python.call('variables', '/workspace/test.ipynb'));
+  check('variables panel data', vars.some((v) => v.name === 'x' && /21/.test(v.value)), JSON.stringify(vars));
+  await sleep(2000); // autosave
+  const saved = JSON.parse(await p.evaluate(() => window.pycode.python.call('read', '/workspace/test.ipynb')));
+  check('notebook saves outputs in .ipynb format', saved.cells[1].outputs?.some((o) => o.output_type === 'execute_result' && /42/.test([].concat(o.data['text/plain']).join(''))), JSON.stringify(saved.cells[1]).slice(0, 400));
+
+  // Completions inside a notebook know the notebook's variables.
+  const comp = await p.evaluate(() => window.pycode.python.call('complete', 'name.up', 1, 7, null, '/workspace/test.ipynb'));
+  check('notebook completions use live variables', comp.some((c) => c.label === 'upper'), JSON.stringify(comp.slice(0, 5)));
+
+  if (hasPandas) {
+    await p.evaluate(() => window.pycode.app.open('/workspace/notebooks/01_pandas_basics.ipynb'));
+    await sleep(1500);
+    const run = await p.evaluateHandle(() => [...document.querySelectorAll('.view:not(.hidden) button')].find((b) => /Run all/.test(b.textContent)));
+    await run.click();
+    await p.waitForFunction(() => window.pycode.app.busy === false && document.querySelectorAll('.view:not(.hidden) .outputs img').length > 0, { timeout: 240000 }).catch(() => {});
+    const r = await p.evaluate(() => ({
+      tables: document.querySelectorAll('.view:not(.hidden) .outputs table').length,
+      imgs: document.querySelectorAll('.view:not(.hidden) .outputs img').length,
+      errs: [...document.querySelectorAll('.view:not(.hidden) .outputs .error')].map((e) => e.textContent.slice(0, 300)),
+    }));
+    check('pandas notebook: tables, a chart and no errors', r.tables > 0 && r.imgs > 0 && r.errs.length === 0, JSON.stringify(r));
+    await p.screenshot({ path: 'test-output/pandas.png' });
+  } else {
+    console.log('  - pandas not bundled here; skipping the pandas notebook test');
+  }
+
+  // Files survive a reload.
+  await sleep(1500);
+  await p.reload();
+  await ready(p);
+  const after = await p.evaluate(() => window.pycode.app.tree['/workspace'].map((f) => f.name));
+  check('files persist after reload', after.includes('demo.py') && after.includes('test.ipynb') && after.includes('note.txt'), after);
+  check('open tabs are restored', await p.evaluate(() => window.pycode.app.tabs.some((t) => t.path.endsWith('test.ipynb'))));
+  check('no page errors', errors.length === 0, errors.join('\n'));
+  await p.close();
+}
+
+/* ------------------------------------------------------------------ */
+console.log('\nWeb build over http (like GitHub Pages)');
+{
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm', '.ttf': 'font/ttf' };
+  const server = createServer((req, res) => {
+    let path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    if (path.endsWith('/')) path += 'index.html';
+    const file = join('dist', path);
+    if (!existsSync(file) || !statSync(file).isFile()) return res.writeHead(404).end();
+    res.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'application/octet-stream' });
+    res.end(readFileSync(file));
+  }).listen(0);
+  const url = `http://localhost:${server.address().port}/`;
+  const errors = [];
+  const p = await newPage(errors);
+  await p.goto(url);
+  // The first visit reloads once when the service worker takes over.
+  await p.waitForFunction(() => crossOriginIsolated === true, { timeout: 120000 }).catch(() => {});
+  await ready(p);
+  check('service worker makes the page cross-origin isolated', await p.evaluate(() => crossOriginIsolated && !!navigator.serviceWorker.controller));
+  check('web app manifest is linked', await p.evaluate(() => !!document.querySelector('link[rel=manifest]')));
+  await typeTerm(p, 'python -c "print(sum(range(10)))"');
+  let t = await waitTerm(p, /^45$/m);
+  check('runs Python over http', /^45$/m.test(t), t);
+
+  // Ctrl+C interrupts a busy loop without restarting Python.
+  await p.evaluate(() => window.pycode.python.call('runCell', '/workspace/x.ipynb', 'kept = 7', 'cell:k'));
+  await typeTerm(p, 'python -c "while True: pass"');
+  await sleep(1500);
+  await p.keyboard.down('Control');
+  await p.keyboard.press('c');
+  await p.keyboard.up('Control');
+  t = await waitTerm(p, /KeyboardInterrupt/, 20000);
+  check('Ctrl+C stops a running program', /KeyboardInterrupt/.test(t), t.slice(-400));
+  const kept = await p.evaluate(() => window.pycode.python.call('variables', '/workspace/x.ipynb'));
+  check('…and keeps Python running (no restart)', kept.some((v) => v.name === 'kept'), JSON.stringify(kept));
+
+  // Offline: wait for the precache, then reload with the network off.
+  await p.evaluate(async () => {
+    const keys = await caches.keys();
+    const c = await caches.open(keys.find((k) => k.startsWith('pycode-')));
+    for (let i = 0; i < 100 && (await c.keys()).length < 20; i++) await new Promise((r) => setTimeout(r, 300));
+  });
+  await p.setOfflineMode(true);
+  await p.reload();
+  await ready(p).catch(() => {});
+  check('works offline after the first visit', await p.evaluate(() => window.pycode?.app.status === 'ready'));
+  await p.setOfflineMode(false);
+  const dl = await fetch(url + 'pycode.html', { method: 'HEAD' }).catch(() => null);
+  check('pycode.html download is published', dl?.ok === true);
+  check('no page errors', errors.length === 0, errors.join('\n'));
+  await p.close();
+  server.close();
+}
+
+await browser.close();
+console.log(`\n${results.length - failed}/${results.length} checks passed`);
+process.exit(failed ? 1 : 0);
