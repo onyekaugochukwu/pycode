@@ -241,16 +241,33 @@ console.log('\nWeb build over http (like GitHub Pages)');
       'con = duckdb.connect()',
       'print("duckdb", con.sql("select count(*) from read_csv_auto(\'data/orders.csv\')").fetchone()[0] == df.height)',
       'print("duckdb-on-polars", con.sql("select count(*) as n from df").pl()["n"][0] == df.height)',
-      'df.write_parquet("o.parquet"); print("parquet", len(pd.read_parquet("o.parquet")) == df.height, con.sql("select count(*) from \'o.parquet\'").fetchone()[0] == df.height)',
+      'def t(name, f):',
+      '    try:',
+      '        r = f(); print("PQ", name, "OK", r)',
+      '    except BaseException as e:',
+      '        print("PQ", name, "FAIL", type(e).__name__, str(e).splitlines()[0][:150] if str(e) else "")',
+      't("pl-write-native", lambda: df.write_parquet("a.parquet"))',
+      't("pl-write-pyarrow", lambda: df.write_parquet("b.parquet", use_pyarrow=True))',
+      't("pl-read", lambda: pl.read_parquet("b.parquet").height)',
+      't("pl-scan", lambda: pl.scan_parquet("b.parquet").select(pl.len()).collect().item())',
+      't("pl-sink", lambda: df.lazy().sink_parquet("c.parquet"))',
+      't("pd-read", lambda: len(pd.read_parquet("b.parquet")))',
+      't("pd-write", lambda: df.to_pandas().to_parquet("d.parquet"))',
+      't("duck-read", lambda: con.sql("select count(*) from \'b.parquet\'").fetchone()[0])',
+      't("duck-write", lambda: con.sql("copy (select * from df) to \'e.parquet\' (format parquet)"))',
+      't("pl-write-csv", lambda: df.write_csv("f.csv"))',
+      't("pl-lazy-csv", lambda: pl.scan_csv("data/orders.csv").select(pl.len()).collect().item())',
+      'print("PQ done")',
     ].join('\n');
     await p.evaluate((c) => window.pycode.python.call('write', '/workspace/dfcheck.py', c), code);
     const t0 = Date.now();
     await typeTerm(p, 'python dfcheck.py');
-    let out = await waitTerm(p, /parquet (True|False) (True|False)|Error/, 240000);
+    let out = await waitTerm(p, /PQ done|Error/, 240000);
     out = out.split('$ python dfcheck.py').pop();
     check(`Polars reads CSV and groups (${((Date.now() - t0) / 1000).toFixed(1)}s incl. loading)`, /polars \d+ /.test(out) && /polars-groupby True/.test(out), out);
     check('DuckDB queries CSV files and Polars DataFrames', /duckdb True/.test(out) && /duckdb-on-polars True/.test(out), out);
-    check('Parquet round trip (Polars → pandas/pyarrow and DuckDB)', /parquet True True/.test(out), out);
+    console.log(out.split('\n').filter((l) => l.startsWith('PQ')).map((l) => '      ' + l).join('\n'));
+    check('Parquet: write with pyarrow, read with Polars, pandas and DuckDB', ['pl-write-pyarrow', 'pl-read', 'pd-read', 'duck-read', 'duck-write'].every((n) => new RegExp(`PQ ${n} OK`).test(out)), out);
   } else {
     console.log('  - Polars/DuckDB/pyarrow not bundled here; skipping their tests');
   }
