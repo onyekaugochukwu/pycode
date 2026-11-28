@@ -9,7 +9,7 @@
 // Packages that can't be downloaded are listed as "missing"; the app then
 // fetches them from the internet when first imported.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 
 const OUT = 'vendor/packages';
 const lock = JSON.parse(readFileSync('node_modules/pyodide/pyodide-lock.json', 'utf8'));
@@ -17,7 +17,7 @@ const version = JSON.parse(readFileSync('node_modules/pyodide/package.json', 'ut
 const CDN = `https://cdn.jsdelivr.net/pyodide/v${version}/full/`;
 
 /** Shipped in the hosted app and the installable app. */
-const FULL = ['numpy', 'pandas', 'matplotlib', 'scipy', 'scikit-learn', 'statsmodels', 'jedi', 'micropip', 'pytest', 'openpyxl'];
+const FULL = ['numpy', 'pandas', 'matplotlib', 'scipy', 'scikit-learn', 'statsmodels', 'polars', 'duckdb', 'pyarrow', 'jedi', 'micropip', 'pytest', 'openpyxl'];
 /** Shipped inside the single pycode.html file (kept smaller). */
 const SINGLE = ['numpy', 'pandas', 'matplotlib', 'jedi', 'micropip', 'pytest'];
 /** Pure-Python packages that aren't in Pyodide's lock file, taken from PyPI. */
@@ -88,7 +88,7 @@ for (const key of full) {
     manifest.files[p.file_name] = key;
     if (single.has(key)) manifest.single.push(p.file_name);
   } else manifest.missing.push(key);
-  console.log(`${ok ? '✓' : '✗'} ${p.file_name}`);
+  console.log(`${ok ? '✓' : '✗'} ${p.file_name}${ok ? ` (${(statSync(target).size / 1048576).toFixed(1)} MB)` : ''}`);
 }
 
 for (const x of EXTRA) {

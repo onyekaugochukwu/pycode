@@ -6,7 +6,7 @@
   const isSingleFile = import.meta.env.MODE === 'single';
   const hosted = location.protocol.startsWith('http');
   const bundled = new Set(Object.keys(files).filter((f) => f.startsWith('pkg/')).map((f) => f.slice(4)));
-  const featured = ['numpy', 'pandas', 'matplotlib', 'seaborn', 'scipy', 'scikit-learn', 'statsmodels', 'openpyxl', 'pytest'];
+  const featured = ['numpy', 'pandas', 'polars', 'duckdb', 'pyarrow', 'matplotlib', 'seaborn', 'scipy', 'scikit-learn', 'statsmodels', 'openpyxl', 'pytest'];
   const pkgs = featured
     .map((n) => lock.packages[n])
     .filter(Boolean)

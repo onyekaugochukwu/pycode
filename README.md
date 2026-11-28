@@ -5,7 +5,7 @@ Python for data science in the browser, with an editor that feels like VS Code. 
 - **Scripts:** a Monaco editor (the editor inside VS Code) with IntelliSense from Jedi (completions, hover help, signatures, go to definition), and linting and formatting from Ruff. Press **F5** to run the file in the terminal; `input()` works.
 - **Notebooks:** `.ipynb` files with code and Markdown cells, tables, charts and rich output, a Variables panel, and inline `input()`. Files are standard Jupyter format, so they open in Jupyter, VS Code and Colab.
 - **Terminal:** `python file.py args`, `python` (REPL), `python -m`, `pip install`, `pip list`, `pytest`, `ls`, `cd`, `cat`, `head`, `tail`, `grep`, `wc`, `mkdir`, `rm`, `cp`, `mv`, `echo`, pipes (`|`), `&&` and `>` / `>>` redirection. Type `help` in the terminal for the full list.
-- **Packages:** numpy, pandas, matplotlib, seaborn, scipy, scikit-learn, statsmodels, openpyxl and pytest are bundled and work offline. Other pure-Python packages can be added with `pip install` while online.
+- **Packages:** numpy, pandas, Polars, DuckDB, pyarrow, matplotlib, seaborn, scipy, scikit-learn, statsmodels, openpyxl and pytest are bundled and work offline. Other pure-Python packages can be added with `pip install` while online.
 - **Files** are kept in the browser (IndexedDB) on the student's computer. Students can upload files (or drag and drop them) and download them from the Explorer.
 
 Python runs on [Pyodide](https://pyodide.org) (CPython compiled to WebAssembly), in a background worker so the page stays responsive.

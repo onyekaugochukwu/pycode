@@ -230,6 +230,31 @@ console.log('\nWeb build over http (like GitHub Pages)');
   let t = await waitTerm(p, /^45$/m);
   check('runs Python over http', /^45$/m.test(t), t);
 
+  // Polars, DuckDB and pyarrow (bundled in the hosted app).
+  const hasPkg = (n) => Object.keys(manifest.files).some((f) => f.toLowerCase().startsWith(n + '-'));
+  if (hasPkg('polars') && hasPkg('duckdb') && hasPkg('pyarrow')) {
+    const code = [
+      'import polars as pl, duckdb, pyarrow as pa, pandas as pd',
+      'df = pl.read_csv("data/orders.csv")',
+      'print("polars", df.height, df.columns[0])',
+      'print("polars-groupby", df.group_by(df.columns[1]).len().height > 0)',
+      'con = duckdb.connect()',
+      'print("duckdb", con.sql("select count(*) from read_csv_auto(\'data/orders.csv\')").fetchone()[0] == df.height)',
+      'print("duckdb-on-polars", con.sql("select count(*) as n from df").pl()["n"][0] == df.height)',
+      'df.write_parquet("o.parquet"); print("parquet", len(pd.read_parquet("o.parquet")) == df.height, con.sql("select count(*) from \'o.parquet\'").fetchone()[0] == df.height)',
+    ].join('\n');
+    await p.evaluate((c) => window.pycode.python.call('write', '/workspace/dfcheck.py', c), code);
+    const t0 = Date.now();
+    await typeTerm(p, 'python dfcheck.py');
+    let out = await waitTerm(p, /parquet (True|False) (True|False)|Error/, 240000);
+    out = out.split('$ python dfcheck.py').pop();
+    check(`Polars reads CSV and groups (${((Date.now() - t0) / 1000).toFixed(1)}s incl. loading)`, /polars \d+ /.test(out) && /polars-groupby True/.test(out), out);
+    check('DuckDB queries CSV files and Polars DataFrames', /duckdb True/.test(out) && /duckdb-on-polars True/.test(out), out);
+    check('Parquet round trip (Polars → pandas/pyarrow and DuckDB)', /parquet True True/.test(out), out);
+  } else {
+    console.log('  - Polars/DuckDB/pyarrow not bundled here; skipping their tests');
+  }
+
   // Ctrl+C interrupts a busy loop without restarting Python.
   await p.evaluate(() => window.pycode.python.call('runCell', '/workspace/x.ipynb', 'kept = 7', 'cell:k'));
   await typeTerm(p, 'python -c "while True: pass"');

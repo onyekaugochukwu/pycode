@@ -41,7 +41,7 @@
       <li><kbd>F5</kbd> runs the current script · <kbd>Shift</kbd>+<kbd>Enter</kbd> runs a notebook cell · <kbd>Ctrl</kbd>+<kbd>`</kbd> shows the terminal</li>
       <li>Suggestions appear as you type. Hover over a name for its help, or press <kbd>Ctrl</kbd>+<kbd>Space</kbd>.</li>
       <li>In the terminal: <code>python file.py</code>, <code>pip install name</code>, <code>pytest</code>, <code>ls</code>, <code>cd</code>… Type <code>help</code> for the list.</li>
-      <li>pandas, NumPy, matplotlib, seaborn, SciPy, scikit-learn and statsmodels are ready to <code>import</code>.</li>
+      <li>pandas, Polars, DuckDB, NumPy, matplotlib, seaborn, SciPy, scikit-learn and statsmodels are ready to <code>import</code>.</li>
     </ul>
   </section>
 </div>
