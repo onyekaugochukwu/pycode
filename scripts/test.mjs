@@ -273,6 +273,13 @@ console.log('\nWeb build over http (like GitHub Pages)');
       't("lazy-schema", lambda: len(lo.collect_schema()))',
       't("lazy-scan-parquet-filter", lambda: pl.scan_parquet("b.parquet").filter(pl.col("order_id") < 100).collect().height)',
       't("lazy-profile", lambda: q.profile()[0].height)',
+      't("lazy-df-join", lambda: df.lazy().join(pl.read_csv("data/order_items.csv").lazy(), on="order_id").group_by("order_id").agg(pl.len()).collect().height)',
+      't("lazy-glob", lambda: pl.scan_csv("data/order*.csv").select(pl.len()).collect().item())',
+      't("lazy-sink-parquet-scan", lambda: (lo.sink_parquet("h.parquet"), pl.scan_parquet("h.parquet").collect().equals(lo.collect()))[1])',
+      't("lazy-streaming-flag", lambda: lo.select(pl.len()).collect(engine="streaming").item())',
+      't("ipc-roundtrip", lambda: (df.write_ipc("i.arrow"), pl.read_ipc("i.arrow").equals(df), pl.scan_ipc("i.arrow").collect().height)[1:])',
+      't("json-roundtrip", lambda: (df.write_json("j.json"), pl.read_json("j.json").height)[1])',
+      't("ndjson-roundtrip", lambda: (df.write_ndjson("k.ndjson"), pl.read_ndjson("k.ndjson").height)[1])',
       'print("PQ done")',
     ].join('\n');
     await p.evaluate((c) => window.pycode.python.call('write', '/workspace/dfcheck.py', c), code);
@@ -284,13 +291,14 @@ console.log('\nWeb build over http (like GitHub Pages)');
     check('DuckDB queries CSV files and Polars DataFrames', /duckdb True/.test(out) && /duckdb-on-polars True/.test(out), out);
     console.log(out.split('\n').filter((l) => l.startsWith('PQ')).map((l) => '      ' + l).join('\n'));
     check('Polars Parquet: write_parquet, read_parquet, scan_parquet, sink_parquet', ['pl-write-native', 'pl-roundtrip', 'pl-write-pyarrow', 'pl-read', 'pl-scan', 'pl-sink'].every((n) => new RegExp(`PQ ${n} OK`).test(out)), out);
-    const lazyNames = ['lazy-join-groupby', 'lazy-explain', 'lazy-streaming', 'lazy-sink-csv', 'lazy-sink-ndjson', 'lazy-scan-ndjson', 'lazy-head-fetch', 'lazy-from-df', 'lazy-collect-all', 'lazy-sql', 'lazy-schema', 'lazy-scan-parquet-filter', 'lazy-profile'];
-    check('Polars LazyFrames: ' + lazyNames.filter((n) => !new RegExp(`PQ ${n} OK`).test(out)).join(', ') + (lazyNames.every((n) => new RegExp(`PQ ${n} OK`).test(out)) ? 'all features work' : ' failed'), true);
+    const lazyNames = ['lazy-df-join', 'lazy-glob', 'lazy-sink-parquet-scan', 'lazy-streaming-flag', 'ipc-roundtrip', 'json-roundtrip', 'ndjson-roundtrip', 'lazy-join-groupby', 'lazy-explain', 'lazy-streaming', 'lazy-sink-csv', 'lazy-sink-ndjson', 'lazy-scan-ndjson', 'lazy-head-fetch', 'lazy-from-df', 'lazy-collect-all', 'lazy-sql', 'lazy-schema', 'lazy-scan-parquet-filter', 'lazy-profile'];
+    const lazyFailed = lazyNames.filter((n) => !new RegExp(`PQ ${n} OK`).test(out));
+    check('Polars LazyFrames: scans, joins, streaming flag, sinks, IPC/JSON/NDJSON', !lazyFailed.length, 'failed: ' + lazyFailed.join(', '));
     check('Parquet with pandas and DuckDB', ['pd-read', 'pd-write', 'duck-read', 'duck-write'].every((n) => new RegExp(`PQ ${n} OK`).test(out)), out);
     // Without "parquet" in the code, pyarrow isn't preloaded: it must load on demand (JSPI).
     await p.evaluate(() => window.pycode.python.call('write', '/workspace/lazy.py', 'import polars as pl\nfmt = "par" + "quet"\nr = getattr(pl, "read_" + fmt)("b." + fmt)\nprint("ondemand", r.height)\n'));
     await typeTerm(p, 'python lazy.py');
-    const od = await waitTerm(p, /ondemand \d+|Error/, 120000);
+    const od = (await waitTerm(p, /\$ python lazy\.py[\s\S]*(ondemand \d+|Error)/, 120000)).split('$ python lazy.py').pop();
     check('pyarrow loads on demand for Polars Parquet', /ondemand 650/.test(od), od.slice(-500));
   } else {
     console.log('  - Polars/DuckDB/pyarrow not bundled here; skipping their tests');

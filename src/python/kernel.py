@@ -148,59 +148,145 @@ def _need_pyarrow():
     run_sync(pyodide_js.loadPackage("pyarrow", messageCallback=lambda *_: None))
 
 
+def _polars_kwargs(fn, kwargs):
+    """Keeps only the keyword arguments that fn accepts."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return kwargs
+    return {k: v for k, v in kwargs.items() if k in params}
+
+
+def _polars_sources(source):
+    import glob as _glob
+
+    items = source if isinstance(source, (list, tuple)) else [source]
+    out = []
+    for s in items:
+        if isinstance(s, (str, os.PathLike)) and any(c in str(s) for c in "*?["):
+            out.extend(sorted(_glob.glob(str(s), recursive=True)))
+        else:
+            out.append(s)
+    return out
+
+
 def _patch_polars(pl):
-    """The browser build of Polars has no Parquet reader or writer of its own.
-    Route Polars' Parquet functions through pyarrow, so normal Polars code works."""
+    """The browser build of Polars leaves out its streaming engine and its Parquet/NDJSON
+    readers. Lazy queries on in-memory data work, but scanning files, sinking and
+    engine="streaming" don't. Route those through the parts that do work (eager readers,
+    pyarrow), so ordinary Polars code runs unchanged. Results are the same; files are
+    read fully into memory first, which is fine for class-sized data."""
     try:
         from polars.polars import PyLazyFrame
 
         if hasattr(PyLazyFrame, "new_from_parquet"):
-            return
+            return  # a full build: nothing to do
     except Exception:
         pass
     import functools
+    import io
+    import json as _json
 
-    orig_read = pl.read_parquet
+    def concat(frames, n_rows):
+        df = frames[0] if len(frames) == 1 else pl.concat(frames, how="diagonal_relaxed")
+        return df.head(n_rows) if n_rows is not None else df
 
-    @functools.wraps(orig_read)
-    def read_parquet(source, *args, columns=None, n_rows=None, use_pyarrow=True, **kwargs):
+    # ---- Parquet (pyarrow)
+    def read_parquet(source, *args, columns=None, n_rows=None, **kwargs):
         _need_pyarrow()
         import pyarrow.parquet as pq
 
-        if isinstance(source, (list, tuple)):
-            return pl.concat([read_parquet(s, columns=columns) for s in source]).head(n_rows) if n_rows else pl.concat([read_parquet(s, columns=columns) for s in source])
         cols = columns if columns is None or isinstance(columns, (list, tuple)) else [columns]
-        df = pl.from_arrow(pq.read_table(source, columns=cols))
-        return df.head(n_rows) if n_rows is not None else df
+        return concat([pl.from_arrow(pq.read_table(s, columns=cols)) for s in _polars_sources(source)], n_rows)
 
-    @functools.wraps(pl.scan_parquet)
     def scan_parquet(source, *args, n_rows=None, **kwargs):
         return read_parquet(source, n_rows=n_rows).lazy()
 
-    orig_write = pl.DataFrame.write_parquet
+    orig_write_parquet = pl.DataFrame.write_parquet
 
-    @functools.wraps(orig_write)
-    def write_parquet(self, file, *args, **kwargs):
+    def write_parquet(self, file, *args, compression="zstd", compression_level=None, **kwargs):
         _need_pyarrow()
-        kwargs["use_pyarrow"] = True
-        for k in ("statistics", "row_group_size", "data_page_size", "partition_by", "partition_chunk_size_bytes", "storage_options", "credential_provider", "retries", "metadata", "mkdir"):
-            kwargs.pop(k, None)
-        return orig_write(self, file, *args, **kwargs)
+        import pyarrow.parquet as pq
 
-    def sink_parquet(self, path, *args, **kwargs):
-        return write_parquet(self.collect(), path, compression=kwargs.get("compression", "zstd"))
+        pq.write_table(self.to_arrow(), file, compression=compression, compression_level=compression_level)
+
+    # ---- CSV (the eager reader works; scanning doesn't)
+    orig_read_csv = pl.read_csv
+
+    def scan_csv(source, *args, n_rows=None, **kwargs):
+        kw = _polars_kwargs(orig_read_csv, kwargs)
+        return concat([orig_read_csv(s, **kw) for s in _polars_sources(source)], n_rows).lazy()
+
+    # ---- NDJSON (parse in Python)
+    def read_ndjson(source, *args, n_rows=None, schema=None, schema_overrides=None, **kwargs):
+        frames = []
+        for s in _polars_sources(source):
+            if isinstance(s, (bytes, bytearray)):
+                text = bytes(s).decode()
+            elif hasattr(s, "read"):
+                text = s.read()
+                text = text.decode() if isinstance(text, bytes) else text
+            else:
+                with open(s, encoding="utf-8") as f:
+                    text = f.read()
+            rows = [_json.loads(line) for line in text.splitlines() if line.strip()]
+            frames.append(pl.from_dicts(rows, schema=schema, schema_overrides=schema_overrides, infer_schema_length=None))
+        return concat(frames, n_rows)
+
+    def scan_ndjson(source, *args, n_rows=None, schema=None, schema_overrides=None, **kwargs):
+        return read_ndjson(source, n_rows=n_rows, schema=schema, schema_overrides=schema_overrides).lazy()
+
+    def write_ndjson(self, file=None, *args, **kwargs):
+        text = "".join(_json.dumps(r, default=str) + "\n" for r in self.iter_rows(named=True))
+        if file is None:
+            return text
+        if hasattr(file, "write"):
+            file.write(text)
+        else:
+            with open(file, "w", encoding="utf-8") as f:
+                f.write(text)
+
+    # ---- collect / sinks
+    orig_collect = pl.LazyFrame.collect
+
+    @functools.wraps(orig_collect)
+    def collect(self, *args, engine="auto", streaming=False, background=False, **kwargs):
+        return orig_collect(self, *args, engine="in-memory" if engine in ("streaming", "gpu") else engine, **kwargs)
+
+    orig_collect_all = pl.collect_all
+
+    @functools.wraps(orig_collect_all)
+    def collect_all(lazy_frames, *args, engine="auto", streaming=False, **kwargs):
+        return [collect(lf, **_polars_kwargs(orig_collect, kwargs)) for lf in lazy_frames]
+
+    def sink(writer):
+        def method(self, path, *args, **kwargs):
+            df = collect(self)
+            fn = getattr(df, writer)
+            return fn(path, **_polars_kwargs(fn, kwargs))
+
+        return method
 
     pl.read_parquet = read_parquet
     pl.scan_parquet = scan_parquet
-    pl.DataFrame.write_parquet = write_parquet
-    pl.LazyFrame.sink_parquet = sink_parquet
-    try:
-        import polars.io as pio
-
-        pio.read_parquet = read_parquet
-        pio.scan_parquet = scan_parquet
-    except Exception:
-        pass
+    pl.scan_csv = scan_csv
+    pl.read_ndjson = read_ndjson
+    pl.scan_ndjson = scan_ndjson
+    pl.collect_all = collect_all
+    pl.DataFrame.write_parquet = functools.wraps(orig_write_parquet)(write_parquet)
+    pl.DataFrame.write_ndjson = write_ndjson
+    pl.LazyFrame.collect = collect
+    pl.LazyFrame.sink_parquet = sink("write_parquet")
+    pl.LazyFrame.sink_csv = sink("write_csv")
+    pl.LazyFrame.sink_ndjson = sink("write_ndjson")
+    pl.LazyFrame.sink_ipc = sink("write_ipc")
+    for mod in ("polars.io", "polars.io.parquet", "polars.io.csv", "polars.io.ndjson"):
+        m = sys.modules.get(mod)
+        if m is None:
+            continue
+        for name, fn in (("read_parquet", read_parquet), ("scan_parquet", scan_parquet), ("scan_csv", scan_csv), ("read_ndjson", read_ndjson), ("scan_ndjson", scan_ndjson)):
+            if hasattr(m, name):
+                setattr(m, name, fn)
 
 
 def _patch_pyplot(module):
