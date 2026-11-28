@@ -260,12 +260,54 @@ def _patch_polars(pl):
         return [collect(lf, **_polars_kwargs(orig_collect, kwargs)) for lf in lazy_frames]
 
     def sink(writer):
+        """Collect first, then write. Native sinks work on in-memory frames (and Polars'
+        own write_csv/write_ipc use them), so keep those; replace only the missing ones."""
+        native = getattr(pl.LazyFrame, "sink_" + writer[len("write_"):], None)
+
         def method(self, path, *args, **kwargs):
             df = collect(self)
+            if native is not None and writer in ("write_csv", "write_ipc"):
+                return native(df.lazy(), path, *args, **kwargs)
             fn = getattr(df, writer)
             return fn(path, **_polars_kwargs(fn, kwargs))
 
         return method
+
+    # ---- JSON (row-oriented, like Polars' own format)
+    from polars.polars import PyDataFrame
+
+    def write_json(self, file=None, *args, **kwargs):
+        text = _json.dumps(list(self.iter_rows(named=True)), default=str)
+        if file is None:
+            return text
+        if hasattr(file, "write"):
+            file.write(text)
+        else:
+            with open(file, "w", encoding="utf-8") as f:
+                f.write(text)
+
+    orig_read_json = pl.read_json
+
+    def read_json(source, *args, schema=None, schema_overrides=None, infer_schema_length=None, **kwargs):
+        try:
+            return orig_read_json(source, *args, schema=schema, schema_overrides=schema_overrides, **kwargs)
+        except (AttributeError, BaseException) as e:
+            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                raise
+        if hasattr(source, "read"):
+            text = source.read()
+        elif isinstance(source, (bytes, bytearray)):
+            text = bytes(source)
+        else:
+            with open(source, encoding="utf-8") as f:
+                text = f.read()
+        data = _json.loads(text)
+        return pl.from_dicts(data if isinstance(data, list) else [data], schema=schema, schema_overrides=schema_overrides, infer_schema_length=None)
+
+    if not hasattr(PyDataFrame, "write_json"):
+        pl.DataFrame.write_json = write_json
+    if not hasattr(PyDataFrame, "read_json"):
+        pl.read_json = read_json
 
     pl.read_parquet = read_parquet
     pl.scan_parquet = scan_parquet
