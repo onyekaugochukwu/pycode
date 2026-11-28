@@ -20,7 +20,7 @@ const HELP = `${C.bold}pycode terminal${C.reset}  ${C.dim}(Python runs in your b
 
   ${C.cyan}python${C.reset} file.py [args]   run a script            ${C.cyan}python${C.reset}            interactive Python
   ${C.cyan}python -c${C.reset} "code"        run a line of code      ${C.cyan}python -m${C.reset} module   run a module
-  ${C.cyan}pip install${C.reset} name        install a package       ${C.cyan}pip list${C.reset}          installed packages
+  ${C.cyan}pip install${C.reset} name        install a package       ${C.cyan}pip list${C.reset}          available packages
   ${C.cyan}pytest${C.reset} [path]           run tests
 
   ${C.cyan}ls${C.reset} [-a] [path]   ${C.cyan}cd${C.reset} path   ${C.cyan}pwd${C.reset}   ${C.cyan}cat${C.reset} file   ${C.cyan}head${C.reset}/${C.cyan}tail${C.reset} [-n N] file   ${C.cyan}wc${C.reset} [-l] file

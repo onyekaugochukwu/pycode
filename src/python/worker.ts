@@ -112,7 +112,16 @@ function scheduleSync() {
   syncTimer = setTimeout(() => syncFs(), 400);
 }
 
-async function init(opts: { lock: unknown; interrupt?: SharedArrayBuffer; stdin?: SharedArrayBuffer }) {
+type LockPkg = { name: string; version: string; file_name: string; package_type?: string };
+let lockPackages: LockPkg[] = [];
+let bundledFiles = new Set<string>();
+const normName = (n: string) => n.toLowerCase().replace(/[-_.]+/g, '-');
+
+async function init(opts: { lock: unknown; bundled?: string[]; interrupt?: SharedArrayBuffer; stdin?: SharedArrayBuffer }) {
+  lockPackages = Object.values((opts.lock as { packages: Record<string, LockPkg> }).packages).filter(
+    (p) => (p.package_type ?? 'package') === 'package' && !p.name.endsWith('-tests'),
+  );
+  bundledFiles = new Set(opts.bundled ?? []);
   py = await loadPyodide({
     indexURL: PREFIX + 'core/',
     createPyodideModule: createPyodideModule as any,
@@ -294,8 +303,27 @@ const handlers: Record<string, (...args: any[]) => any> = {
     return withTarget('term', async () => {
       const [cmd, ...rest] = args;
       if (cmd === 'list') {
-        const pkgs = py.runPython('import importlib.metadata as m; sorted((d.metadata["Name"], d.version) for d in m.distributions())').toJs() as [string, string][];
-        write('stdout', `Package                Version\n---------------------- ----------\n${pkgs.map(([n, v]) => n.padEnd(22) + ' ' + v).join('\n')}\n`);
+        const all = rest.includes('--all') || rest.includes('-a');
+        const loaded = new Map<string, [string, string]>();
+        for (const [n, v] of py.runPython('import importlib.metadata as m; sorted((d.metadata["Name"], d.version) for d in m.distributions())').toJs() as [string, string][])
+          loaded.set(normName(n), [n, v]);
+        const rows = new Map<string, { name: string; version: string; status: string }>();
+        for (const p of lockPackages) {
+          const offline = bundledFiles.has(p.file_name);
+          if (!offline && !all) continue;
+          rows.set(normName(p.name), { name: p.name, version: p.version, status: offline ? 'ready' : 'downloads when imported' });
+        }
+        for (const [key, [name, version]] of loaded) {
+          const known = rows.get(key) ?? lockPackages.find((p) => normName(p.name) === key);
+          rows.set(key, { name, version, status: known ? 'loaded' : 'installed with pip' });
+        }
+        const list = [...rows.values()].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
+        const w = Math.max(22, ...list.map((r) => r.name.length));
+        const vw = Math.max(10, ...list.map((r) => r.version.length));
+        const line = (a: string, b: string, c: string) => `${a.padEnd(w)} ${b.padEnd(vw)} ${c}`;
+        write('stdout', [line('Package', 'Version', 'Status'), line('-'.repeat(w), '-'.repeat(vw), '-'.repeat(24)), ...list.map((r) => line(r.name, r.version, r.status))].join('\n') + '\n');
+        write('stdout', `\n${list.length} packages. "ready" packages load the first time you import them (no internet needed).\n`);
+        if (!all) write('stdout', 'Run "pip list --all" to also see packages that download from the internet when imported.\n');
         return 0;
       }
       if (cmd !== 'install' || !rest.length) {

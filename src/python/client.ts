@@ -2,6 +2,7 @@
 // requests for files and input, and exposes a typed API.
 import PythonWorker from './worker.ts?worker&inline';
 import { getAsset, lock } from '../lib/assets';
+import { files } from 'virtual:pycode-assets';
 
 export type PyEvent =
   | { event: 'stream'; data: { target: string; name: 'stdout' | 'stderr'; text: string } }
@@ -47,7 +48,9 @@ export class PythonEngine {
       this.stdin = new Int32Array(stdin);
     }
     this.canInterrupt = !!shared;
-    this.ready = this.call('init', { lock, interrupt, stdin });
+    // Package files that ship inside pycode (so `pip list` can show them before they're imported).
+    const bundled = Object.keys(files).filter((f) => f.startsWith('pkg/')).map((f) => f.slice(4));
+    this.ready = this.call('init', { lock, bundled, interrupt, stdin });
   }
 
   on(fn: Listener) {
