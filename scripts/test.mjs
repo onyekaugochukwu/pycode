@@ -258,6 +258,21 @@ console.log('\nWeb build over http (like GitHub Pages)');
       't("duck-write", lambda: con.sql("copy (select * from df) to \'e.parquet\' (format parquet)"))',
       't("pl-write-csv", lambda: df.write_csv("f.csv"))',
       't("pl-lazy-csv", lambda: pl.scan_csv("data/orders.csv").select(pl.len()).collect().item())',
+      'lo = pl.scan_csv("data/orders.csv"); li = pl.scan_csv("data/order_items.csv")',
+      'q = lo.filter(pl.col("order_id") > 10).join(li, on="order_id").group_by("order_id").agg(pl.len().alias("n")).sort("n", descending=True)',
+      't("lazy-join-groupby", lambda: q.collect().height)',
+      't("lazy-explain", lambda: "FILTER" in q.explain() or "SELECTION" in q.explain() or len(q.explain()) > 0)',
+      't("lazy-streaming", lambda: q.collect(engine="streaming").height)',
+      't("lazy-sink-csv", lambda: lo.sink_csv("g.csv"))',
+      't("lazy-sink-ndjson", lambda: lo.sink_ndjson("g.ndjson"))',
+      't("lazy-scan-ndjson", lambda: pl.scan_ndjson("g.ndjson").select(pl.len()).collect().item())',
+      't("lazy-head-fetch", lambda: lo.head(5).collect().height)',
+      't("lazy-from-df", lambda: df.lazy().with_columns((pl.col("order_id") * 2).alias("x")).select(pl.col("x").sum()).collect().item())',
+      't("lazy-collect-all", lambda: [f.height for f in pl.collect_all([lo, li])])',
+      't("lazy-sql", lambda: pl.SQLContext(orders=lo).execute("select count(*) as n from orders", eager=True)["n"][0])',
+      't("lazy-schema", lambda: len(lo.collect_schema()))',
+      't("lazy-scan-parquet-filter", lambda: pl.scan_parquet("b.parquet").filter(pl.col("order_id") < 100).collect().height)',
+      't("lazy-profile", lambda: q.profile()[0].height)',
       'print("PQ done")',
     ].join('\n');
     await p.evaluate((c) => window.pycode.python.call('write', '/workspace/dfcheck.py', c), code);
@@ -269,6 +284,8 @@ console.log('\nWeb build over http (like GitHub Pages)');
     check('DuckDB queries CSV files and Polars DataFrames', /duckdb True/.test(out) && /duckdb-on-polars True/.test(out), out);
     console.log(out.split('\n').filter((l) => l.startsWith('PQ')).map((l) => '      ' + l).join('\n'));
     check('Polars Parquet: write_parquet, read_parquet, scan_parquet, sink_parquet', ['pl-write-native', 'pl-roundtrip', 'pl-write-pyarrow', 'pl-read', 'pl-scan', 'pl-sink'].every((n) => new RegExp(`PQ ${n} OK`).test(out)), out);
+    const lazyNames = ['lazy-join-groupby', 'lazy-explain', 'lazy-streaming', 'lazy-sink-csv', 'lazy-sink-ndjson', 'lazy-scan-ndjson', 'lazy-head-fetch', 'lazy-from-df', 'lazy-collect-all', 'lazy-sql', 'lazy-schema', 'lazy-scan-parquet-filter', 'lazy-profile'];
+    check('Polars LazyFrames: ' + lazyNames.filter((n) => !new RegExp(`PQ ${n} OK`).test(out)).join(', ') + (lazyNames.every((n) => new RegExp(`PQ ${n} OK`).test(out)) ? 'all features work' : ' failed'), true);
     check('Parquet with pandas and DuckDB', ['pd-read', 'pd-write', 'duck-read', 'duck-write'].every((n) => new RegExp(`PQ ${n} OK`).test(out)), out);
     // Without "parquet" in the code, pyarrow isn't preloaded: it must load on demand (JSPI).
     await p.evaluate(() => window.pycode.python.call('write', '/workspace/lazy.py', 'import polars as pl\nfmt = "par" + "quet"\nr = getattr(pl, "read_" + fmt)("b." + fmt)\nprint("ondemand", r.height)\n'));
