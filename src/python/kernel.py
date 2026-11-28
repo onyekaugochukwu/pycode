@@ -266,12 +266,33 @@ def _patch_polars(pl):
 
         def method(self, path, *args, **kwargs):
             df = collect(self)
-            if native is not None and writer in ("write_csv", "write_ipc"):
+            if native is not None and writer == "write_csv":
                 return native(df.lazy(), path, *args, **kwargs)
             fn = getattr(df, writer)
             return fn(path, **_polars_kwargs(fn, kwargs))
 
         return method
+
+    # ---- Arrow IPC / Feather (pyarrow)
+    def write_ipc(self, file, *args, compression="uncompressed", **kwargs):
+        _need_pyarrow()
+        import pyarrow.feather as feather
+
+        feather.write_feather(self.to_arrow(), file, compression=None if compression in (None, "uncompressed") else compression)
+
+    def read_ipc(source, *args, columns=None, n_rows=None, **kwargs):
+        _need_pyarrow()
+        import pyarrow.feather as feather
+
+        cols = columns if columns is None or isinstance(columns, (list, tuple)) else [columns]
+        return concat([pl.from_arrow(feather.read_table(s, columns=cols)) for s in _polars_sources(source)], n_rows)
+
+    def scan_ipc(source, *args, n_rows=None, **kwargs):
+        return read_ipc(source, n_rows=n_rows).lazy()
+
+    pl.DataFrame.write_ipc = write_ipc
+    pl.read_ipc = read_ipc
+    pl.scan_ipc = scan_ipc
 
     # ---- JSON (row-oriented, like Polars' own format)
     from polars.polars import PyDataFrame
@@ -322,11 +343,11 @@ def _patch_polars(pl):
     pl.LazyFrame.sink_csv = sink("write_csv")
     pl.LazyFrame.sink_ndjson = sink("write_ndjson")
     pl.LazyFrame.sink_ipc = sink("write_ipc")
-    for mod in ("polars.io", "polars.io.parquet", "polars.io.csv", "polars.io.ndjson"):
+    for mod in ("polars.io", "polars.io.parquet", "polars.io.csv", "polars.io.ndjson", "polars.io.ipc"):
         m = sys.modules.get(mod)
         if m is None:
             continue
-        for name, fn in (("read_parquet", read_parquet), ("scan_parquet", scan_parquet), ("scan_csv", scan_csv), ("read_ndjson", read_ndjson), ("scan_ndjson", scan_ndjson)):
+        for name, fn in (("read_parquet", read_parquet), ("scan_parquet", scan_parquet), ("scan_csv", scan_csv), ("read_ndjson", read_ndjson), ("scan_ndjson", scan_ndjson), ("read_ipc", read_ipc), ("scan_ipc", scan_ipc)):
             if hasattr(m, name):
                 setattr(m, name, fn)
 
