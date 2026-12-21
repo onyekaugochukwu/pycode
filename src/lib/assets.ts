@@ -1,7 +1,7 @@
 // Engine files (Pyodide, packages, Ruff): fetched from the hosted site, or
 // unpacked from base64 inside the single-file build. Packages that weren't
 // bundled are fetched from Pyodide's CDN when the computer is online.
-import { files, lock, pyodideVersion } from 'virtual:pycode-assets';
+import { files, lock, pyodideVersion, pypiFiles } from 'virtual:pycode-assets';
 
 export { lock, pyodideVersion };
 
@@ -34,7 +34,8 @@ export function getAsset(name: string): Promise<Uint8Array> {
         if (!name.startsWith('pkg/')) throw new Error(`Missing file ${name}`);
         if (!navigator.onLine) throw new Error(`${name.slice(4)} isn't included offline. Connect to the internet once to download it.`);
         const file = name.slice(4);
-        let r = await fetch(CDN + file).catch(() => null);
+        const fromPypi = pypiFiles.includes(file);
+        let r = fromPypi ? null : await fetch(CDN + file).catch(() => null);
         if (!r?.ok && /-none-any\.whl$/.test(file)) {
           // Pure-Python wheels pycode takes from PyPI (plotly, openpyxl, seaborn…):
           // PyPI's JSON API gives the file's download address (both allow browser downloads).

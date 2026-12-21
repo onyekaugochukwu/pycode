@@ -465,6 +465,8 @@ const handlers: Record<string, (...args: any[]) => any> = {
   hover: (src: string, line: number, col: number, path?: string, nb?: string) => JSON.parse(kernel.hover(src, line, col, path ?? null, nb ?? null)),
   signatures: (src: string, line: number, col: number, path?: string, nb?: string) => JSON.parse(kernel.signatures(src, line, col, path ?? null, nb ?? null)),
   definition: (src: string, line: number, col: number, path?: string, nb?: string) => JSON.parse(kernel.definition(src, line, col, path ?? null, nb ?? null)),
+  renameSymbol: (src: string, line: number, col: number, name: string, path?: string, nb?: string) => JSON.parse(kernel.rename(src, line, col, name, path ?? null, nb ?? null)),
+  search: (q: string, c: boolean, r: boolean, roots: string[]) => JSON.parse(kernel.search(q, c, r, py.toPy(roots))),
   async ensureJedi() {
     await py.loadPackage('jedi', { messageCallback: () => {}, errorCallback: (m: string) => console.warn(m) });
   },

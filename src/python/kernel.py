@@ -1136,3 +1136,63 @@ def definition(source, line, col, path=None, nb=None):
         if p is None and n.line and nb is None:
             return json.dumps({"path": path, "line": n.line, "column": n.column})
     return "null"
+
+
+def rename(source, line, col, new_name, path=None, nb=None):
+    """F2: renames a variable/function everywhere Jedi can find it.
+    Returns JSON {path: [[start_line, start_col, end_line, end_col, text], ...]}."""
+    if not new_name.isidentifier():
+        return json.dumps({"error": f"'{new_name}' isn't a valid Python name."})
+    try:
+        refactoring = _script(source, path, nb).rename(line, col, new_name=new_name)
+    except Exception as e:  # noqa: BLE001
+        return json.dumps({"error": str(e)})
+    out = {}
+    for file_path, changed in refactoring.get_changed_files().items():
+        key = str(file_path) if file_path else (path or "")
+        if key and not (key.startswith(WORKSPACE) or key.startswith("/local/") or key == path):
+            continue  # never edit installed libraries
+        out[key] = changed.get_new_code()
+    return json.dumps({"files": out})
+
+
+def search(query, case=False, regex=False, roots=(WORKSPACE,)):
+    """Search across files: [{path, line, col, text, cell}]. Notebooks are searched cell by cell."""
+    flags = 0 if case else re.IGNORECASE
+    try:
+        pattern = re.compile(query if regex else re.escape(query), flags)
+    except re.error as e:
+        return json.dumps({"error": f"Invalid pattern: {e}"})
+    results = []
+    for root in roots:
+        for folder, dirs, files in os.walk(root):
+            dirs[:] = sorted(d for d in dirs if d not in (".pycode", "__pycache__", ".ipynb_checkpoints", ".git"))
+            for f in sorted(files):
+                full = os.path.join(folder, f)
+                try:
+                    if os.path.getsize(full) > 2_000_000:
+                        continue
+                    with open(full, encoding="utf-8") as fh:
+                        text = fh.read()
+                except (UnicodeDecodeError, OSError):
+                    continue
+                if f.endswith(".ipynb"):
+                    try:
+                        cells = json.loads(text).get("cells", [])
+                    except ValueError:
+                        cells = []
+                    for ci, c in enumerate(cells):
+                        src = c.get("source", "")
+                        src = "".join(src) if isinstance(src, list) else src
+                        for li, ln in enumerate(src.split("\n")):
+                            m = pattern.search(ln)
+                            if m:
+                                results.append({"path": full, "cell": ci, "line": li + 1, "col": m.start() + 1, "len": len(m.group(0)), "text": ln[:300]})
+                else:
+                    for li, ln in enumerate(text.split("\n")):
+                        m = pattern.search(ln)
+                        if m:
+                            results.append({"path": full, "cell": None, "line": li + 1, "col": m.start() + 1, "len": len(m.group(0)), "text": ln[:300]})
+                if len(results) >= 2000:
+                    return json.dumps({"results": results, "truncated": True})
+    return json.dumps({"results": results, "truncated": False})

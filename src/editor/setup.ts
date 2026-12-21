@@ -139,7 +139,7 @@ monaco.languages.registerSignatureHelpProvider('python', {
 });
 
 /** Opens a file in pycode when "Go to definition" points at another workspace file. */
-export const navigation = { open: (_path: string, _line: number, _col: number) => {} };
+export const navigation: { open: (path: string, line: number, col: number) => void; notify?: (text: string) => void } = { open: () => {} };
 
 monaco.languages.registerDefinitionProvider('python', {
   async provideDefinition(model, position) {
@@ -169,6 +169,65 @@ function loadRuff() {
   })());
 }
 
+const lastDiagnostics = new WeakMap<monaco.editor.ITextModel, Diagnostic[]>();
+
+const fixEdits = (d: Diagnostic) =>
+  (d.fix?.edits ?? []).map((e) => ({
+    range: new monaco.Range(e.location.row, e.location.column, e.end_location.row, e.end_location.column),
+    text: e.content ?? '',
+  }));
+
+/** Ruff's quick fixes in the lightbulb menu (Ctrl+.), plus "Fix all". */
+monaco.languages.registerCodeActionProvider('python', {
+  provideCodeActions(model, range) {
+    const diags = (lastDiagnostics.get(model) ?? []).filter((d) => d.fix?.edits.length);
+    const here = diags.filter((d) => new monaco.Range(d.start_location.row, d.start_location.column, d.end_location.row, d.end_location.column).intersectRanges(range));
+    const versionId = model.getVersionId();
+    const action = (title: string, list: Diagnostic[], preferred = false): monaco.languages.CodeAction => {
+      // Apply non-overlapping edits only (Ruff's fixes are independent).
+      const edits: { range: monaco.Range; text: string }[] = [];
+      for (const d of list) {
+        const e = fixEdits(d);
+        if (e.some((x) => edits.some((y) => x.range.intersectRanges(y.range)))) continue;
+        edits.push(...e);
+      }
+      return {
+        title,
+        kind: 'quickfix',
+        isPreferred: preferred,
+        diagnostics: [],
+        edit: { edits: edits.map((textEdit) => ({ resource: model.uri, textEdit, versionId })) },
+      };
+    };
+    const actions = here.map((d) => action(`${d.fix?.message ?? 'Fix'} (${d.code})`, [d], true));
+    if (diags.length > 1) actions.push(action(`Fix all ${diags.length} auto-fixable problems (Ruff)`, diags));
+    return { actions, dispose() {} };
+  },
+});
+
+/** F2: rename a variable or function everywhere (Jedi). */
+monaco.languages.registerRenameProvider('python', {
+  async provideRenameEdits(model, position, newName) {
+    const { path, nb } = context(model);
+    await ensureJedi();
+    const r = await python.call('renameSymbol', model.getValue(), position.lineNumber, position.column - 1, newName, path, nb);
+    if (r.error) return { edits: [], rejectReason: r.error };
+    const edits: monaco.languages.IWorkspaceTextEdit[] = [];
+    let others = 0;
+    for (const [file, code] of Object.entries(r.files as Record<string, string>)) {
+      const target = !file || file === path ? model : monaco.editor.getModel(monaco.Uri.file(file));
+      if (target) {
+        edits.push({ resource: target.uri, textEdit: { range: target.getFullModelRange(), text: code }, versionId: target.getVersionId() });
+      } else {
+        await python.call('write', file, code, { history: true });
+        others++;
+      }
+    }
+    if (others) navigation.notify?.(`Also renamed in ${others} other file${others === 1 ? '' : 's'}.`);
+    return { edits };
+  },
+});
+
 export interface Problem {
   line: number;
   column: number;
@@ -185,6 +244,7 @@ export async function lint(model: monaco.editor.ITextModel): Promise<Problem[]> 
     // Notebook magics (%pip, !pip, %time…) aren't Python: lint them as `pass`.
     const text = model.uri.scheme === 'cell' ? model.getValue().replace(/^(\s*)[%!].*$/gm, '$1pass') : model.getValue();
     diags = (model.uri.scheme === 'cell' ? ws.cell : ws.script).check(text);
+    lastDiagnostics.set(model, diags);
   } catch {
     return [];
   }

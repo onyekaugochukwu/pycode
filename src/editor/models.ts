@@ -57,3 +57,6 @@ export async function reloadIfClean(path: string) {
 
 /** Editors register here so the Problems panel can jump to a line. */
 export const revealers = new Map<string, (line: number, column: number) => void>();
+
+/** Notebooks register here so search results can jump to a cell (and a line in it). */
+export const cellRevealers = new Map<string, (cell: number, line: number) => void>();

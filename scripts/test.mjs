@@ -225,43 +225,6 @@ console.log('\nSingle file (file://)');
     check('%%sql results show as tables', tables >= 3, String(tables));
     await p.screenshot({ path: 'test-output/sql.png' });
 
-    // Table viewer for notebook DataFrames; Parquet and Excel previews; Altair and Plotly Express.
-    const dataNb = {
-      nbformat: 4, nbformat_minor: 5, metadata: {},
-      cells: [
-        { cell_type: 'code', id: 'd1', metadata: {}, execution_count: null, outputs: [], source: 'import pandas as pd\nsales = pd.read_csv("data/orders.csv")\nsales.to_parquet("orders.parquet")\nwith pd.ExcelWriter("book.xlsx") as w:\n    sales.head(20).to_excel(w, sheet_name="first", index=False)\n    sales.tail(5).to_excel(w, sheet_name="last", index=False)\nlen(sales)' },
-        { cell_type: 'code', id: 'd2', metadata: {}, execution_count: null, outputs: [], source: 'import altair as alt\nalt.Chart(sales.head(50)).mark_bar().encode(x="status", y="count()")' },
-        { cell_type: 'code', id: 'd3', metadata: {}, execution_count: null, outputs: [], source: 'import plotly.express as px\npx.histogram(sales, x="delivery_fee")' },
-      ],
-    };
-    await p.evaluate((s) => window.pycode.python.call('write', '/workspace/datafeat.ipynb', s), JSON.stringify(dataNb));
-    await p.evaluate(() => window.pycode.app.open('/workspace/datafeat.ipynb'));
-    await p.waitForSelector('.view:not(.hidden) .cell', { timeout: 30000 });
-    await sleep(600);
-    await (await p.evaluateHandle(() => [...document.querySelectorAll('.view:not(.hidden) .bar button')].find((b) => /Run all/.test(b.textContent)))).click();
-    await sleep(500);
-    await p.waitForFunction(() => !window.pycode.app.busy && !document.querySelector('.view:not(.hidden) .spin'), { timeout: 300000 });
-    await p.waitForSelector('.view:not(.hidden) .chart.vega svg, .view:not(.hidden) .chart.vega canvas', { timeout: 60000 }).catch(() => {});
-    const dErr = await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .outputs .error')].map((e) => e.textContent.slice(-300)));
-    check('Altair charts render (Vega-Lite)', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .chart.vega svg, .view:not(.hidden) .chart.vega canvas')), JSON.stringify(dErr));
-    check('Plotly Express charts render', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .chart.plotly .main-svg')), JSON.stringify(dErr));
-    await p.screenshot({ path: 'test-output/altair.png' });
-    await p.evaluate(() => { window.pycode.app.panelOpen = true; window.pycode.app.panel = 'variables'; window.pycode.app.variablesVersion++; });
-    await p.waitForSelector('.pane button.open', { timeout: 20000 }).catch(() => {});
-    await p.evaluate(() => [...document.querySelectorAll('.pane button.open')].find((b) => /sales/.test(b.textContent))?.click());
-    await p.waitForSelector('.view:not(.hidden) .viewer tbody tr', { timeout: 30000 }).catch(() => {});
-    const fv = await p.evaluate(() => document.querySelector('.view:not(.hidden) .viewer .shape')?.textContent ?? '');
-    check('Variables panel opens a DataFrame in the table viewer', /650 rows × 5 columns/.test(fv), fv);
-    await p.evaluate(() => window.pycode.app.open('/workspace/orders.parquet'));
-    await p.waitForSelector('.view:not(.hidden) .viewer tbody tr', { timeout: 60000 }).catch(() => {});
-    check('Parquet files open as tables', /650 rows/.test(await p.evaluate(() => document.querySelector('.view:not(.hidden) .viewer .shape')?.textContent ?? '')));
-    await p.evaluate(() => window.pycode.app.open('/workspace/book.xlsx'));
-    await p.waitForSelector('.view:not(.hidden) .viewer select', { timeout: 60000 }).catch(() => {});
-    const xl1 = await p.evaluate(() => document.querySelector('.view:not(.hidden) .viewer .shape')?.textContent ?? '');
-    await p.select('.view:not(.hidden) .viewer select', 'last').catch(() => {});
-    await sleep(1000);
-    const xl2 = await p.evaluate(() => document.querySelector('.view:not(.hidden) .viewer .shape')?.textContent ?? '');
-    check('Excel files open as tables, with a sheet picker', /^20 rows/.test(xl1) && /^5 rows/.test(xl2), xl1 + ' | ' + xl2);
     const sqlHint = await p.evaluate(async () => {
       await window.pycode.python.call('runCell', '/workspace/notebooks/solved_sql.ipynb', '%%sql\nSELECT * FROM prodcts', 'cell:x');
       return '';
@@ -365,6 +328,152 @@ console.log('\nSingle file (file://)');
   check('column summary panel', await p.evaluate(() => /Missing/.test(document.querySelector('.view:not(.hidden) .colinfo')?.textContent ?? '')));
   await p.screenshot({ path: 'test-output/viewer.png' });
 
+
+  /* ---- editor and notebook extras ---- */
+  const key = async (combo) => {
+    const parts = combo.split('+');
+    const last = parts.pop();
+    for (const m of parts) await p.keyboard.down(m);
+    await p.keyboard.press(last);
+    for (const m of parts.reverse()) await p.keyboard.up(m);
+  };
+  await key('Control+p');
+  await p.waitForSelector('.qo input', { timeout: 5000 }).catch(() => {});
+  await sleep(400);
+  await p.keyboard.type('welc');
+  await sleep(300);
+  await p.keyboard.press('Enter');
+  await sleep(500);
+  check('Ctrl+P quick open finds and opens a file', await p.evaluate(() => window.pycode.app.active === '/workspace/welcome.py'));
+
+  await key('Control+Shift+F');
+  await sleep(400);
+  await p.keyboard.type('squared');
+  await p.waitForSelector('.search .hit', { timeout: 10000 }).catch(() => {});
+  const hits = await p.evaluate(() => [...document.querySelectorAll('.search .file .fname')].map((e) => e.textContent));
+  check('Ctrl+Shift+F searches all files', hits.includes('welcome.py'), JSON.stringify(hits));
+  await p.evaluate(() => { const i = document.querySelector('.search input'); i.value = 'Test notebook'; i.dispatchEvent(new Event('input')); });
+  await sleep(900);
+  const nbHit = await p.evaluate(() => document.querySelector('.search .hit .cell')?.textContent ?? '');
+  check('search looks inside notebook cells', /cell 1/.test(nbHit), nbHit);
+
+  await p.evaluate(() => window.pycode.app.open('/workspace/examples/stats.py'));
+  await sleep(800);
+  await p.evaluate(() => { window.pycode.app.side = 'outline'; window.pycode.app.sideOpen = true; });
+  await sleep(500);
+  const outline = await p.evaluate(() => [...document.querySelectorAll('.outline .list button')].map((b) => b.textContent.trim()));
+  check('Outline lists functions of a Python file', outline.includes('mean()') && outline.includes('median()'), JSON.stringify(outline));
+  await p.evaluate(() => { window.pycode.app.side = 'explorer'; });
+
+  await key('Control+\\');
+  await sleep(1200);
+  check('Ctrl+\\ opens a second editor side by side', await p.evaluate(() => !!document.querySelector('.secondary .monaco-editor') && window.pycode.app.split === '/workspace/examples/stats.py'));
+  await p.screenshot({ path: 'test-output/split.png' });
+  await p.evaluate(() => document.querySelector('.secondary .sphead .tab-x').click());
+  await sleep(300);
+
+  await p.evaluate(() => window.pycode.python.call('write', '/workspace/README.md', '# Course notes\n\nSome **bold** text.\n'));
+  await p.evaluate(() => window.pycode.app.open('/workspace/README.md'));
+  await sleep(900);
+  await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .bar button')].find((b) => /Preview/.test(b.textContent)).click());
+  await sleep(300);
+  check('Markdown preview', await p.evaluate(() => document.querySelector('.view:not(.hidden) .preview h1')?.textContent === 'Course notes'));
+
+  await p.evaluate(() => window.pycode.python.call('write', '/workspace/ren.py', 'import os\ntotal = 1\nprint(total + total)\n'));
+  await p.evaluate(() => window.pycode.app.open('/workspace/ren.py'));
+  await sleep(1500);
+  const lineEl = async (n) => (await p.$$('.view:not(.hidden) .monaco-editor .view-line'))[n];
+  await (await lineEl(1)).click();
+  await p.keyboard.press('Home');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await p.keyboard.press('F2');
+    const ok = await p.waitForFunction(() => document.activeElement?.classList.contains('rename-input'), { timeout: 5000 }).then(() => true).catch(() => false);
+    if (ok) break;
+    await p.screenshot({ path: `test-output/rename-${attempt}.png` });
+    await (await lineEl(1)).click();
+    await p.keyboard.press('Home');
+  }
+  await key('Control+a');
+  await p.keyboard.type('grand_total');
+  await p.keyboard.press('Enter');
+  await sleep(2000);
+  const renamed = await p.evaluate(() => document.querySelector('.view:not(.hidden) .monaco-editor .view-lines').innerText.replace(/\u00a0/g, ' '));
+  check('F2 renames a variable everywhere (Jedi)', /grand_total = 1/.test(renamed) && /print\(grand_total \+ grand_total\)/.test(renamed), renamed);
+  await (await lineEl(0)).click();
+  await p.keyboard.press('Home');
+  await key('Control+.');
+  await p.waitForSelector('.action-widget', { timeout: 10000 }).catch(() => {});
+  const actions = await p.evaluate(() => document.querySelector('.action-widget')?.innerText ?? '');
+  check('Ctrl+. offers Ruff quick fixes', /unused import|Remove/i.test(actions), actions);
+  await p.keyboard.press('Enter');
+  await sleep(700);
+  const fixed = await p.evaluate(() => document.querySelector('.view:not(.hidden) .monaco-editor .view-lines').innerText);
+  check('applying the quick fix removes the unused import', !/import os/.test(fixed), fixed);
+
+  // Notebook command mode, timings, collapsing, export.
+  await p.evaluate(() => window.pycode.app.open('/workspace/test.ipynb'));
+  await p.waitForSelector('.view:not(.hidden) .cell', { timeout: 20000 });
+  await sleep(800);
+  const count0 = await p.evaluate(() => document.querySelectorAll('.view:not(.hidden) .cell').length);
+  await p.evaluate(() => document.querySelectorAll('.view:not(.hidden) .cell.code')[0].querySelector('.monaco-editor .view-lines').click?.());
+  await (await p.$$('.view:not(.hidden) .cell.code .monaco-editor .view-lines'))[0].click();
+  await sleep(200);
+  await p.keyboard.press('Escape');
+  await sleep(200);
+  await p.keyboard.press('b');
+  await sleep(300);
+  const count1 = await p.evaluate(() => document.querySelectorAll('.view:not(.hidden) .cell').length);
+  await p.keyboard.press('d');
+  await p.keyboard.press('d');
+  await sleep(300);
+  const count2 = await p.evaluate(() => document.querySelectorAll('.view:not(.hidden) .cell').length);
+  await p.keyboard.press('z');
+  await sleep(300);
+  const count3 = await p.evaluate(() => document.querySelectorAll('.view:not(.hidden) .cell').length);
+  await p.keyboard.press('d');
+  await p.keyboard.press('d');
+  await sleep(300);
+  check('command mode: Esc, B adds a cell, DD deletes, Z undoes', count1 === count0 + 1 && count2 === count0 && count3 === count0 + 1, [count0, count1, count2, count3].join(','));
+  // Shortcuts act on the focused editor, even with many editors open.
+  await p.evaluate(async () => {
+    await window.pycode.python.call('write', '/workspace/first.py', 'print("FIRST file ran")\n');
+    await window.pycode.python.call('write', '/workspace/second.py', 'print("SECOND file ran")\n');
+  });
+  await p.evaluate(() => window.pycode.app.open('/workspace/first.py'));
+  await sleep(800);
+  await p.evaluate(() => window.pycode.app.open('/workspace/second.py'));
+  await sleep(800);
+  await p.evaluate(() => window.pycode.app.open('/workspace/first.py'));
+  await sleep(500);
+  await (await p.$$('.view:not(.hidden) .monaco-editor .view-lines'))[0].click();
+  await p.keyboard.press('F5');
+  t = (await waitTerm(p, /python first\.py[\s\S]*ran|python second\.py[\s\S]*ran/)).split('$ ').slice(-2).join('$ ');
+  check('F5 runs the file you are editing (not the last one opened)', /FIRST file ran/.test(t) && !/SECOND/.test(t), t);
+  await p.evaluate(() => window.pycode.app.open('/workspace/test.ipynb'));
+  await sleep(600);
+  const cntBefore = await p.evaluate(() => document.querySelectorAll('.view:not(.hidden) .cell.code')[0].querySelector('.count').textContent);
+  await (await p.$$('.view:not(.hidden) .cell.code .monaco-editor .view-lines'))[0].click();
+  await key('Control+Enter');
+  await sleep(300);
+  await p.waitForFunction(() => !window.pycode.app.busy, { timeout: 30000 });
+  await sleep(300);
+  const cntAfter = await p.evaluate(() => document.querySelectorAll('.view:not(.hidden) .cell.code')[0].querySelector('.count').textContent);
+  check('Ctrl+Enter runs the focused notebook cell', cntBefore !== cntAfter && /\[\d+\]/.test(cntAfter), cntBefore + ' -> ' + cntAfter);
+  await p.evaluate(() => document.querySelectorAll('.view:not(.hidden) .cell.code')[0].querySelector('.run').click());
+  await sleep(300);
+  await p.waitForFunction(() => !window.pycode.app.busy, { timeout: 30000 });
+  await sleep(300);
+  check('cells show how long they took', await p.evaluate(() => /\d+ ms|s$/.test(document.querySelector('.view:not(.hidden) .cell .time')?.textContent ?? '')));
+  await p.evaluate(() => document.querySelector('.view:not(.hidden) .otoggle').click());
+  await sleep(300);
+  check('outputs can be collapsed', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .hidden-out')));
+  await p.evaluate(() => document.querySelector('.view:not(.hidden) .hidden-out').click());
+  await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .bar button')].find((b) => /Export/.test(b.textContent)).click());
+  await sleep(200);
+  await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .menu button')].find((b) => /Python script/.test(b.textContent)).click());
+  await sleep(1200);
+  const exported = await p.evaluate(() => window.pycode.python.call('read', '/workspace/test.py').catch(() => ''));
+  check('export a notebook as a .py script with # %% cells', /# %% \[markdown\]\n# # Test notebook/.test(exported) && /# %%\nx = 21/.test(exported), exported.slice(0, 300));
 
   /* ---- protecting work: history, recycle bin, backups, storage ---- */
   const hidden = await p.evaluate(() => !window.pycode.app.tree['/workspace'].some((f) => f.name === '.pycode'));
@@ -605,6 +714,46 @@ console.log('\nWeb build over http (like GitHub Pages)');
   const frameText = await p.evaluate(() => document.querySelector('.view:not(.hidden) iframe')?.getAttribute('sandbox') ?? '');
   check('HTML with scripts runs in a sandboxed frame', frameText === 'allow-scripts allow-popups', frameText);
   await p.screenshot({ path: 'test-output/charts.png' });
+
+  // Table viewer for notebook DataFrames; Parquet and Excel previews; Altair and Plotly Express (all bundled here).
+  if (['pandas', 'pyarrow', 'openpyxl', 'altair', 'plotly'].every(hasPkg)) {
+  const dataNb = {
+    nbformat: 4, nbformat_minor: 5, metadata: {},
+    cells: [
+      { cell_type: 'code', id: 'd1', metadata: {}, execution_count: null, outputs: [], source: 'import pandas as pd\nsales = pd.read_csv("data/orders.csv")\nsales.to_parquet("orders.parquet")\nwith pd.ExcelWriter("book.xlsx") as w:\n    sales.head(20).to_excel(w, sheet_name="first", index=False)\n    sales.tail(5).to_excel(w, sheet_name="last", index=False)\nlen(sales)' },
+      { cell_type: 'code', id: 'd2', metadata: {}, execution_count: null, outputs: [], source: 'import altair as alt\nalt.Chart(sales.head(50)).mark_bar().encode(x="status", y="count()")' },
+      { cell_type: 'code', id: 'd3', metadata: {}, execution_count: null, outputs: [], source: 'import plotly.express as px\npx.histogram(sales, x="delivery_fee")' },
+    ],
+  };
+  await p.evaluate((s) => window.pycode.python.call('write', '/workspace/datafeat.ipynb', s), JSON.stringify(dataNb));
+  await p.evaluate(() => window.pycode.app.open('/workspace/datafeat.ipynb'));
+  await p.waitForSelector('.view:not(.hidden) .cell', { timeout: 30000 });
+  await sleep(600);
+  await (await p.evaluateHandle(() => [...document.querySelectorAll('.view:not(.hidden) .bar button')].find((b) => /Run all/.test(b.textContent)))).click();
+  await sleep(500);
+  await p.waitForFunction(() => !window.pycode.app.busy && !document.querySelector('.view:not(.hidden) .spin'), { timeout: 300000 });
+  await p.waitForSelector('.view:not(.hidden) .chart.vega svg, .view:not(.hidden) .chart.vega canvas', { timeout: 60000 }).catch(() => {});
+  const dErr = await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .outputs .error')].map((e) => e.textContent.slice(-300)));
+  check('Altair charts render (Vega-Lite)', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .chart.vega svg, .view:not(.hidden) .chart.vega canvas')), JSON.stringify(dErr));
+  check('Plotly Express charts render', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .chart.plotly .main-svg')), JSON.stringify(dErr));
+  await p.screenshot({ path: 'test-output/altair.png' });
+  await p.evaluate(() => { window.pycode.app.panelOpen = true; window.pycode.app.panel = 'variables'; window.pycode.app.variablesVersion++; });
+  await p.waitForSelector('.pane button.open', { timeout: 20000 }).catch(() => {});
+  await p.evaluate(() => [...document.querySelectorAll('.pane button.open')].find((b) => /sales/.test(b.textContent))?.click());
+  await p.waitForSelector('.view:not(.hidden) .viewer tbody tr', { timeout: 30000 }).catch(() => {});
+  const fv = await p.evaluate(() => document.querySelector('.view:not(.hidden) .viewer .shape')?.textContent ?? '');
+  check('Variables panel opens a DataFrame in the table viewer', /650 rows × 5 columns/.test(fv), fv);
+  await p.evaluate(() => window.pycode.app.open('/workspace/orders.parquet'));
+  await p.waitForSelector('.view:not(.hidden) .viewer tbody tr', { timeout: 60000 }).catch(() => {});
+  check('Parquet files open as tables', /650 rows/.test(await p.evaluate(() => document.querySelector('.view:not(.hidden) .viewer .shape')?.textContent ?? '')));
+  await p.evaluate(() => window.pycode.app.open('/workspace/book.xlsx'));
+  await p.waitForSelector('.view:not(.hidden) .viewer select', { timeout: 60000 }).catch(() => {});
+  const xl1 = await p.evaluate(() => document.querySelector('.view:not(.hidden) .viewer .shape')?.textContent ?? '');
+  await p.select('.view:not(.hidden) .viewer select', 'last').catch(() => {});
+  await sleep(1000);
+  const xl2 = await p.evaluate(() => document.querySelector('.view:not(.hidden) .viewer .shape')?.textContent ?? '');
+  check('Excel files open as tables, with a sheet picker', /^20 rows/.test(xl1) && /^5 rows/.test(xl2), xl1 + ' | ' + xl2);
+  } else console.log('  - pandas/pyarrow/openpyxl/altair not all bundled here; skipping data-file tests');
 
   // Folders on the computer: a private browser folder stands in for the real folder picker.
   await p.evaluate(async () => {

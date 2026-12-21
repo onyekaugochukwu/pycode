@@ -9,6 +9,7 @@ import { revealers } from './editor/models';
 import { terminal } from './terminal/instance';
 
 document.documentElement.dataset.theme = app.settings.theme;
+navigation.notify = (text) => app.toast('info', text);
 navigation.open = (path, line, column) => {
   app.open(path);
   setTimeout(() => revealers.get(path)?.(line, column), 300);

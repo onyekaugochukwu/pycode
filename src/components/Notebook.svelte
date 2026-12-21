@@ -4,9 +4,11 @@
   import { marked } from 'marked';
   import { monaco } from '../editor/setup';
   import { python } from '../python/client';
-  import { app, relPath, flushers } from '../state.svelte';
+  import { app, relPath, flushers, baseName, dirName } from '../state.svelte';
   import CellEditor from './CellEditor.svelte';
   import Output, { type NbOutput } from './Output.svelte';
+  import { cellRevealers } from '../editor/models';
+
   import Icon from './Icon.svelte';
 
   let { path }: { path: string } = $props();
@@ -22,6 +24,8 @@
     editing: boolean;
     metadata: Record<string, unknown>;
     input: { id: number; prompt: string; value: string } | null;
+    /** How long the last run took (ms). */
+    duration?: number | null;
     /** Latest exercise check result. */
     checking?: boolean;
     checkResult?: { ok: boolean; message: string } | null;
@@ -190,6 +194,8 @@
       cell.queued = false;
       cell.running = true;
       cell.outputs = [];
+      cell.duration = null;
+      const started = performance.now();
       try {
         const ok: boolean = await python.call('runCell', path, cell.model.getValue(), targetOf(cell.id));
         cell.count = ++counter;
@@ -198,6 +204,7 @@
         cell.outputs.push({ output_type: 'stream', name: 'stderr', text: String(e?.message ?? e) + '\n' });
         return false;
       } finally {
+        cell.duration = performance.now() - started;
         cell.running = false;
         cell.input = null;
         markDirty();
@@ -225,10 +232,22 @@
     }
   }
 
-  async function runAll() {
-    for (const c of cells) {
-      if (c.type === 'markdown') c.editing = !c.model.getValue().trim();
-      else if (!(await runCell(c))) break;
+  let progress = $state<{ done: number; total: number } | null>(null);
+
+  async function runAll(from = 0, to = cells.length) {
+    const list = cells.slice(from, to);
+    const code = list.filter((c) => c.type === 'code');
+    progress = { done: 0, total: code.length };
+    try {
+      for (const c of list) {
+        if (c.type === 'markdown') c.editing = !c.model.getValue().trim();
+        else {
+          if (!(await runCell(c))) break;
+          progress = { done: progress.done + 1, total: code.length };
+        }
+      }
+    } finally {
+      progress = null;
     }
   }
 
@@ -266,20 +285,168 @@
 
   /* ---------------- editing ---------------- */
 
-  function addCell(type: 'code' | 'markdown', after?: Cell) {
+  function addCell(type: 'code' | 'markdown', after?: Cell, opts: { above?: boolean; focus?: boolean } = {}) {
     const c = makeCell(type);
-    const i = after ? cells.indexOf(after) + 1 : cells.length;
+    const i = after ? cells.indexOf(after) + (opts.above ? 0 : 1) : cells.length;
     cells.splice(i, 0, c);
-    autofocusId = c.id;
+    if (opts.focus !== false) autofocusId = c.id;
     markDirty();
+    return c;
   }
+
+  let deleted: { type: Cell['type']; source: string; outputs: NbOutput[]; metadata: Record<string, unknown>; index: number }[] = [];
 
   function remove(cell: Cell) {
     const i = cells.indexOf(cell);
+    deleted.push({ type: cell.type, source: cell.model.getValue(), outputs: cell.outputs, metadata: cell.metadata, index: i });
     cells.splice(i, 1);
     cell.model.dispose();
     if (!cells.length) cells.push(makeCell('code'));
     markDirty();
+  }
+
+  function undoDelete() {
+    const d = deleted.pop();
+    if (!d) return;
+    const c = makeCell(d.type, d.source, { outputs: d.outputs, metadata: d.metadata, editing: d.type !== 'markdown' });
+    cells.splice(Math.min(d.index, cells.length), 0, c);
+    select(c);
+    markDirty();
+  }
+
+  /* ---------------- command mode (Jupyter keyboard shortcuts) ---------------- */
+
+  const cellEls: Record<string, HTMLDivElement> = {};
+  let lastD = 0;
+
+  function select(c: Cell | undefined) {
+    if (!c) return;
+    focused = c.id;
+    tick().then(() => {
+      cellEls[c.id]?.focus();
+      cellEls[c.id]?.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function enterCommandMode(c: Cell) {
+    if (c.type === 'markdown' && c.model.getValue().trim()) c.editing = false;
+    select(c);
+  }
+
+  function cellKey(e: KeyboardEvent, c: Cell) {
+    if (e.target !== e.currentTarget) return; // typing inside the editor
+    const i = cells.indexOf(c);
+    const key = e.key.toLowerCase();
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (e.key === 'Enter' && e.shiftKey) {
+      e.preventDefault();
+      runCell(c);
+      select(cells[i + 1] ?? addCell('code', c, { focus: false }));
+    } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      runCell(c);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (c.type === 'markdown') c.editing = true;
+      tick().then(() => editors[c.id]?.focus());
+    } else if (plain && (e.key === 'ArrowUp' || key === 'k')) {
+      e.preventDefault();
+      select(cells[Math.max(0, i - 1)]);
+    } else if (plain && (e.key === 'ArrowDown' || key === 'j')) {
+      e.preventDefault();
+      select(cells[Math.min(cells.length - 1, i + 1)]);
+    } else if (plain && key === 'a') {
+      select(addCell('code', c, { above: true, focus: false }));
+    } else if (plain && key === 'b') {
+      select(addCell('code', c, { focus: false }));
+    } else if (plain && key === 'd') {
+      if (Date.now() - lastD < 600) {
+        lastD = 0;
+        remove(c);
+        select(cells[Math.min(i, cells.length - 1)]);
+      } else lastD = Date.now();
+    } else if (plain && key === 'z') {
+      undoDelete();
+    } else if (plain && key === 'm' && c.type === 'code') {
+      toggleType(c);
+      select(cells[i]);
+    } else if (plain && key === 'y' && c.type === 'markdown') {
+      toggleType(c);
+      select(cells[i]);
+    } else if (plain && key === 'o' && c.type === 'code') {
+      toggleOutputs(c);
+    }
+  }
+
+  /* ---------------- outputs: collapse ---------------- */
+
+  const outputsHidden = (c: Cell) => !!(c.metadata.jupyter as { outputs_hidden?: boolean } | undefined)?.outputs_hidden;
+  function toggleOutputs(c: Cell) {
+    const jupyter = { ...((c.metadata.jupyter as object) ?? {}), outputs_hidden: !outputsHidden(c) };
+    c.metadata = { ...c.metadata, jupyter };
+    markDirty();
+  }
+
+  const fmtTime = (ms: number) => (ms < 1000 ? `${Math.round(ms)} ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`);
+
+  /* ---------------- export ---------------- */
+
+  let exportOpen = $state(false);
+  const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  async function exportPy() {
+    exportOpen = false;
+    const parts = cells.map((c) => {
+      const src = c.model.getValue();
+      if (c.type === 'markdown') return `# %% [markdown]\n${src.split('\n').map((l) => (l ? `# ${l}` : '#')).join('\n')}`;
+      // Notebook magics aren't Python: keep them as comments.
+      return `# %%\n${src.replace(/^(\s*)([%!].*)$/gm, '$1# $2')}`;
+    });
+    let target = path.replace(/\.ipynb$/i, '.py');
+    for (let n = 2; await python.call('exists', target); n++) target = path.replace(/\.ipynb$/i, `_${n}.py`);
+    await app.writeFile(target, parts.join('\n\n') + '\n');
+    await app.refresh(dirName(target));
+    app.open(target);
+    app.toast('success', `Saved as ${baseName(target)}. Each "# %%" line starts a cell.`);
+  }
+
+  function exportHtml() {
+    exportOpen = false;
+    const out = (o: NbOutput) => {
+      if (o.output_type === 'stream') return `<pre class="${o.name}">${escapeHtml(o.text)}</pre>`;
+      if (o.output_type === 'error') return `<pre class="stderr">${escapeHtml(o.ename + ': ' + o.evalue)}</pre>`;
+      const d = o.data;
+      const j = (v: unknown) => (Array.isArray(v) ? v.join('') : String(v ?? ''));
+      if (o.metadata?.pycode === 'hint') return `<div class="hint">💡 ${DOMPurify.sanitize(marked.parse(j(d['text/markdown'])) as string)}</div>`;
+      if (d['image/png']) return `<img src="data:image/png;base64,${j(d['image/png']).replace(/\s/g, '')}">`;
+      if (d['image/svg+xml']) return DOMPurify.sanitize(j(d['image/svg+xml']));
+      if (d['application/vnd.plotly.v1+json'] || Object.keys(d).some((k) => k.includes('vega'))) return `<p class="note">(Interactive chart: open the notebook in pycode to see it.)</p>`;
+      if (d['text/html']) return `<div class="html">${DOMPurify.sanitize(j(d['text/html']))}</div>`;
+      if (d['text/markdown']) return DOMPurify.sanitize(marked.parse(j(d['text/markdown'])) as string);
+      return `<pre>${escapeHtml(j(d['text/plain']))}</pre>`;
+    };
+    const body = cells
+      .map((c) =>
+        c.type === 'markdown'
+          ? `<section class="md">${DOMPurify.sanitize(marked.parse(c.model.getValue()) as string)}</section>`
+          : `<section class="code"><div class="in"><span>[${c.count ?? ' '}]</span><pre>${escapeHtml(c.model.getValue())}</pre></div>${c.outputs.length && !outputsHidden(c) ? `<div class="out">${c.outputs.map(out).join('')}</div>` : ''}</section>`,
+      )
+      .join('\n');
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(baseName(path))}</title><style>
+body{font:15px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;max-width:980px;margin:32px auto;padding:0 20px;color:#1f2430}
+pre{font:13px/1.45 Consolas,"SF Mono",Menlo,monospace;margin:0;white-space:pre-wrap}
+.in{display:flex;gap:10px;background:#f5f7fa;border:1px solid #e3e7ee;border-radius:6px;padding:8px 10px}
+.in span{color:#8a94a6;font:12px monospace;padding-top:2px}
+.out{padding:8px 10px 8px 46px}.out img{max-width:100%}.stderr{color:#c0392b}
+.hint{background:#e8f7fa;border-left:3px solid #56c8d8;padding:6px 10px;border-radius:6px}.note{color:#8a94a6;font-style:italic}
+table{border-collapse:collapse;font-size:13px}th,td{border:1px solid #e3e7ee;padding:3px 8px}section{margin:14px 0}
+</style></head><body><h1 style="font-size:14px;color:#8a94a6">${escapeHtml(baseName(path))} · exported from pycode</h1>${body}</body></html>`;
+    const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = baseName(path).replace(/\.ipynb$/i, '.html');
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
 
   function move(cell: Cell, d: -1 | 1) {
@@ -313,6 +480,13 @@
   onMount(async () => {
     await python.ready.catch(() => {});
     await load();
+    cellRevealers.set(path, (ci, line) => {
+      const c = cells[ci];
+      if (!c) return;
+      focused = c.id;
+      cellEls[c.id]?.scrollIntoView({ block: 'center' });
+      if (c.type === 'code' || c.editing) tick().then(() => editors[c.id]?.revealLine(line));
+    });
     unlisten = python.on((e) => {
       const t = (e.data as { target?: string }).target;
       if (!t?.startsWith(`cell:${path}#`)) return;
@@ -339,6 +513,7 @@
 
   onDestroy(() => {
     flushers.delete(flush);
+    cellRevealers.delete(path);
     unlisten?.();
     if (saveTimer && app.settings.autoSave) save();
     clearTimeout(saveTimer);
@@ -367,12 +542,25 @@
     <button class="btn ghost small" onclick={() => addCell('code', cells.find((c) => c.id === focused))}><Icon name="plus" size={13} /> Code</button>
     <button class="btn ghost small" onclick={() => addCell('markdown', cells.find((c) => c.id === focused))}><Icon name="plus" size={13} /> Markdown</button>
     <span class="sep"></span>
-    <button class="btn ghost small" onclick={runAll} disabled={app.status !== 'ready'} title="Run every cell from the top"><Icon name="play" size={12} /> Run all</button>
+    <button class="btn ghost small" onclick={() => runAll()} disabled={app.status !== 'ready'} title="Run every cell from the top"><Icon name="play" size={12} /> Run all</button>
     {#if running}
       <button class="btn ghost small danger" onclick={stop} title="Stop the running cell"><Icon name="x" size={13} /> Stop</button>
     {/if}
     <button class="btn ghost small" onclick={() => restart(false)} title="Forget all variables"><Icon name="refresh" size={13} /> Restart</button>
     <button class="btn ghost small" onclick={clearOutputs}>Clear outputs</button>
+    <span class="menuwrap">
+      <button class="btn ghost small" onclick={() => (exportOpen = !exportOpen)}><Icon name="download" size={13} /> Export</button>
+      {#if exportOpen}
+        <div class="menu">
+          <button onclick={exportHtml}>Web page (.html), to share or print</button>
+          <button onclick={exportPy}>Python script (.py), with # %% cells</button>
+          <button onclick={() => ((exportOpen = false), app.download(path))}>Notebook (.ipynb)</button>
+        </div>
+      {/if}
+    </span>
+    {#if progress}
+      <span class="runprog" title="Run all"><span class="track"><span style="width:{(progress.done / Math.max(1, progress.total)) * 100}%"></span></span>{progress.done}/{progress.total}</span>
+    {/if}
     <span class="grow"></span>
     {#if exercises.length}
       <span class="progress" title="Exercises you've checked successfully"><Icon name="check" size={13} /> {done}/{exercises.length} exercises</span>
@@ -386,13 +574,16 @@
     {/if}
     {#each cells as cell, i (cell.id)}
       {@const ex = cell.type === 'code' ? exerciseOf(cell) : undefined}
-      <div class="cell" class:focused={focused === cell.id} class:code={cell.type === 'code'} class:exercise={!!ex} onfocusin={() => (focused = cell.id)} role="group">
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div class="cell" class:focused={focused === cell.id} class:code={cell.type === 'code'} class:exercise={!!ex} onfocusin={() => (focused = cell.id)} role="group" tabindex="0" bind:this={cellEls[cell.id]} onkeydown={(e) => cellKey(e, cell)}>
         <div class="gutter">
           {#if cell.type === 'code'}
             <button class="run" onclick={() => runCell(cell)} disabled={app.status !== 'ready'} title="Run cell (Shift+Enter)">
               {#if cell.running}<span class="spin"></span>{:else}<Icon name="play" size={12} />{/if}
             </button>
             <span class="count">[{cell.running ? '*' : cell.queued ? '…' : (cell.count ?? ' ')}]</span>
+            {#if cell.duration != null && !cell.running}<span class="time" title="How long this cell took to run">{fmtTime(cell.duration)}</span>{/if}
+            {#if cell.outputs.length}<button class="otoggle" onclick={() => toggleOutputs(cell)} title={outputsHidden(cell) ? 'Show output (O)' : 'Hide output (O)'}>{outputsHidden(cell) ? '▸' : '▾'} out</button>{/if}
           {/if}
         </div>
         <div class="body">
@@ -418,6 +609,7 @@
                 focused = cell.id;
                 app.notebook = path;
               }}
+              onEscape={() => enterCommandMode(cell)}
             />
           {/if}
           {#if ex && cell.checkResult}
@@ -434,7 +626,9 @@
               </label>
             </div>
           {/if}
-          {#if cell.outputs.length || cell.input}
+          {#if (cell.outputs.length || cell.input) && outputsHidden(cell) && !cell.input}
+            <button class="hidden-out" onclick={() => toggleOutputs(cell)}>… {cell.outputs.length} output{cell.outputs.length === 1 ? '' : 's'} hidden. Click to show.</button>
+          {:else if cell.outputs.length || cell.input}
             <div class="outputs">
               {#each cell.outputs as o}<Output output={o} />{/each}
               {#if cell.input}
@@ -505,6 +699,98 @@
     align-items: center;
     font-size: 12px;
     color: var(--text-dim);
+  }
+  .time {
+    display: block;
+    font-size: 10px;
+    color: var(--text-faint);
+    text-align: right;
+    margin-top: 2px;
+  }
+  .otoggle {
+    display: block;
+    margin: 4px 0 0 auto;
+    background: none;
+    border: none;
+    color: var(--text-faint);
+    font-size: 10.5px;
+    cursor: pointer;
+    padding: 0;
+  }
+  .otoggle:hover {
+    color: var(--text);
+  }
+  .hidden-out {
+    display: block;
+    margin-top: 6px;
+    background: none;
+    border: 1px dashed var(--border);
+    border-radius: 6px;
+    color: var(--text-dim);
+    font: inherit;
+    font-size: 12.5px;
+    padding: 4px 10px;
+    cursor: pointer;
+  }
+  .menuwrap {
+    position: relative;
+  }
+  .menu {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 20;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: var(--shadow);
+    padding: 4px;
+    width: 270px;
+  }
+  .menu button {
+    display: block;
+    width: 100%;
+    background: none;
+    border: none;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    padding: 7px 9px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  .menu button:hover {
+    background: var(--row-hover);
+  }
+  .runprog {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    font-size: 11.5px;
+    color: var(--text-dim);
+    margin-left: 6px;
+  }
+  .track {
+    width: 80px;
+    height: 5px;
+    border-radius: 3px;
+    background: var(--input-bg);
+    overflow: hidden;
+    display: inline-block;
+  }
+  .track span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.2s;
+  }
+  .cell:focus {
+    outline: none;
+  }
+  .cell:focus-visible,
+  .cell:focus {
+    box-shadow: inset 3px 0 0 var(--accent);
   }
   .progress {
     display: flex;

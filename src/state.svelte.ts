@@ -2,6 +2,7 @@ import { python, type FileEntry, type PyEvent } from './python/client';
 import { editorState, type Problem } from './editor/setup';
 import { sampleFiles } from './sample/sample';
 import { localFolders } from './lib/local-folders.svelte';
+import { hasAsset, lock } from './lib/assets';
 
 export const ROOT = '/workspace';
 
@@ -32,6 +33,7 @@ export interface Toast {
 }
 
 export type Dialog = { kind: 'history'; path: string } | { kind: 'bin' } | { kind: 'restore'; file: File } | null;
+export type Side = 'explorer' | 'search' | 'outline' | 'help';
 
 export interface StorageInfo {
   files: number;
@@ -110,7 +112,7 @@ class AppState {
   tabs = $state<Tab[]>([]);
   active = $state<string | null>(null);
   sideOpen = $state(true);
-  side = $state<'explorer' | 'help'>('explorer');
+  side = $state<Side>('explorer');
   panelOpen = $state(true);
   panel = $state<'terminal' | 'plots' | 'variables' | 'problems'>('terminal');
   settings = $state<Settings>(load('settings', { theme: 'dark', fontSize: 14, autoSave: true, formatOnSave: false, teacher: false, present: false }));
@@ -122,6 +124,10 @@ class AppState {
   notebook = $state<string | null>(null);
   variablesVersion = $state(0);
   dialog = $state<Dialog>(null);
+  /** File shown in the second (right-hand) editor, or null. */
+  split = $state<string | null>(null);
+  /** Quick Open (Ctrl+P) is showing. */
+  quickOpen = $state(false);
   storage = $state<StorageInfo | null>(null);
   /** Time of the last backup download (ms), or 0. */
   lastBackup = $state(Number(localStorage.getItem('pycode:last-backup') || 0));
@@ -170,9 +176,11 @@ class AppState {
     localFolders.onError = (msg) => this.toast('error', msg);
     await localFolders.restore();
     const ws = load<{ tabs: string[]; active: string | null }>('workspace', { tabs: [], active: null });
-    for (const p of ws.tabs) if (await python.call('exists', p)) this.tabs.push({ path: p, kind: kindOf(p), dirty: false });
-    this.active = this.tabs.some((t) => t.path === ws.active) ? ws.active : (this.tabs[0]?.path ?? null);
+    for (const p of ws.tabs) if (!this.tabs.some((t) => t.path === p) && (await python.call('exists', p))) this.tabs.push({ path: p, kind: kindOf(p), dirty: false });
+    // Keep a file the student already opened while pycode was starting.
+    if (!this.active) this.active = this.tabs.some((t) => t.path === ws.active) ? ws.active : (this.tabs[0]?.path ?? null);
     for (const t of this.tabs) this.expandTo(t.path);
+    setTimeout(() => this.preload(), 4000);
   }
 
   private onEvent(e: PyEvent) {
@@ -191,6 +199,18 @@ class AppState {
     } else if (e.event === 'status') {
       this.statusText = e.data.text;
     }
+  }
+
+  /** Loads pandas in the background while the student reads, so the first `import pandas`
+   *  is instant. Only when they have a notebook or a pandas script open (it uses memory). */
+  private async preload() {
+    if (this.busy || this.status !== 'ready' || !hasAsset('pkg/' + (lock.packages.pandas?.file_name ?? ''))) return;
+    let wanted = this.tabs.some((t) => t.kind === 'notebook');
+    for (const t of this.tabs) {
+      if (wanted) break;
+      if (/\.py$/.test(t.path)) wanted = /\bimport\s+pandas|from\s+pandas/.test(await python.call('read', t.path).catch(() => ''));
+    }
+    if (wanted) python.call('loadPackages', ['numpy', 'pandas']).catch(() => {});
   }
 
   /* ---------------- files ---------------- */
@@ -244,8 +264,18 @@ class AppState {
     const i = this.tabs.findIndex((t) => t.path === path);
     this.tabs.splice(i, 1);
     if (this.active === path) this.active = this.tabs[Math.min(i, this.tabs.length - 1)]?.path ?? null;
-    closeListeners.forEach((fn) => fn(path));
+    if (this.split !== path) closeListeners.forEach((fn) => fn(path));
     this.persistTabs();
+  }
+
+  /** Shows a file in the second editor, next to the main one. */
+  openToSide(path: string) {
+    if (kindOf(path) === 'notebook' && this.active === path) {
+      this.toast('info', 'A notebook can be open in only one editor at a time. Open a different file to the side.');
+      return;
+    }
+    this.split = path;
+    if (!path.startsWith('frame:')) this.expandTo(path);
   }
 
   /** Opens a notebook variable (DataFrame, Series…) in the table viewer. */

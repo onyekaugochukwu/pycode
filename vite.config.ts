@@ -77,6 +77,8 @@ function engineAssets(single: boolean): Plugin {
           `export const pyodideVersion = ${JSON.stringify(manifest.pyodide || JSON.parse(readFileSync('node_modules/pyodide/package.json', 'utf8')).version)};`,
           `export const lock = ${JSON.stringify(lockFile())};`,
           `export const files = {\n${entries.join(',\n')}\n};`,
+          // Wheels that come from PyPI rather than Pyodide's CDN (download them from PyPI when not bundled).
+          `export const pypiFiles = ${JSON.stringify(Object.values(manifest.extraLock).map((x: any) => x.file_name))};`,
         ].join('\n');
       }
       if (id.startsWith('\0' + PART)) {

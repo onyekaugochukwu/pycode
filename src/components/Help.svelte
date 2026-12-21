@@ -53,6 +53,13 @@
       <dt><kbd>Ctrl</kbd>+<kbd>S</kbd></dt><dd>Save</dd>
       <dt><kbd>Ctrl</kbd>+<kbd>Space</kbd></dt><dd>Show suggestions</dd>
       <dt><kbd>F12</kbd></dt><dd>Go to definition</dd>
+      <dt><kbd>F2</kbd></dt><dd>Rename a variable or function everywhere</dd>
+      <dt><kbd>Ctrl</kbd>+<kbd>.</kbd></dt><dd>Quick fixes for a problem (Ruff)</dd>
+      <dt><kbd>Ctrl</kbd>+<kbd>P</kbd></dt><dd>Go to a file by name</dd>
+      <dt><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></dt><dd>Search in all files</dd>
+      <dt><kbd>Ctrl</kbd>+<kbd>\</kbd></dt><dd>Open the file in a second editor</dd>
+      <dt><kbd>Esc</kbd></dt><dd>In a notebook cell: leave the editor. Then <kbd>A</kbd>/<kbd>B</kbd> add a cell above/below, <kbd>D</kbd><kbd>D</kbd> deletes (<kbd>Z</kbd> undoes), <kbd>M</kbd>/<kbd>Y</kbd> Markdown/code, <kbd>O</kbd> hides output, <kbd>↑</kbd><kbd>↓</kbd> move, <kbd>Enter</kbd> edits</dd>
+      <dt><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd></dt><dd>Presentation mode (large text)</dd>
       <dt><kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd></dt><dd>Format the file</dd>
       <dt><kbd>F1</kbd></dt><dd>Command palette (in the editor)</dd>
       <dt><kbd>Ctrl</kbd>+<kbd>`</kbd></dt><dd>Show or hide the terminal</dd>

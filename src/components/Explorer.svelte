@@ -154,6 +154,7 @@
     <button role="menuitem" onclick={() => act(() => upload(dir))}><Icon name="upload" size={14} /> Upload files here…</button>
     {#if m.path !== ROOT && !/^\/local\/[^/]+$/.test(m.path)}
       <hr />
+      {#if !m.dir}<button role="menuitem" onclick={() => act(() => app.openToSide(m.path))}><Icon name="column" size={14} /> Open to the side</button>{/if}
       {#if !m.dir}<button role="menuitem" onclick={() => act(() => app.download(m.path))}><Icon name="download" size={14} /> Download</button>{/if}
       {#if !m.dir}<button role="menuitem" onclick={() => act(() => (app.dialog = { kind: 'history', path: m.path }))}><Icon name="history" size={14} /> File history…</button>{/if}
       <button role="menuitem" onclick={() => act(() => app.rename(m.path))}><Icon name="type" size={14} /> Rename…</button>

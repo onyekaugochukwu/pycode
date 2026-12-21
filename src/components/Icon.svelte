@@ -35,6 +35,8 @@
     info: 'M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20zM12 11v6M12 7h.01',
     terminal: 'M4 17l6-5-6-5M12 19h8',
     history: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2',
+    search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-5-5',
+    outline: 'M4 6h16M8 12h12M12 18h8M4 12h.01M8 18h.01',
     archive: 'M3 4h18v4H3zM5 8v12h14V8M10 12h4',
     restore: 'M3 12a9 9 0 1 0 9-9M3 4v5h5M12 8v5h4',
     shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z',

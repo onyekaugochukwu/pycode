@@ -10,7 +10,13 @@
   import Panels from './components/Panels.svelte';
   import Banner from './components/Banner.svelte';
   import Dialogs from './components/Dialogs.svelte';
-  import { app, baseName, closeListeners, renameListeners } from './state.svelte';
+  import Search from './components/Search.svelte';
+  import Outline from './components/Outline.svelte';
+  import QuickOpen from './components/QuickOpen.svelte';
+  import { tick } from 'svelte';
+
+  let searchPanel = $state<Search>();
+  import { app, baseName, closeListeners, renameListeners, kindOf } from './state.svelte';
   import { disposeModel, renameModel } from './editor/models';
   import { python } from './python/client';
 
@@ -71,6 +77,36 @@
     e.preventDefault();
   }
 
+  /** Shortcuts that must work even when the editor has focus (registered in the capture phase). */
+  function onKeyCapture(e: KeyboardEvent) {
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+      e.preventDefault();
+      e.stopPropagation();
+      app.quickOpen = true;
+    } else if (ctrl && e.shiftKey && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      e.stopPropagation();
+      app.side = 'search';
+      app.sideOpen = true;
+      tick().then(() => searchPanel?.focus());
+    } else if (ctrl && e.shiftKey && e.key.toLowerCase() === 'e') {
+      e.preventDefault();
+      showSide('explorer');
+    } else if (ctrl && e.key === '\\') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (app.split) closeSplit();
+      else if (app.active) app.openToSide(app.active);
+    }
+  }
+
+  function closeSplit() {
+    const p = app.split;
+    app.split = null;
+    if (p && !app.tabs.some((t) => t.path === p)) closeListeners.forEach((fn) => fn(p));
+  }
+
   function onKey(e: KeyboardEvent) {
     if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'p') {
       e.preventDefault();
@@ -96,7 +132,7 @@
   const tabIcon = (p: string) => (p.startsWith('frame:') || /\.(parquet|xlsx?|xlsm|feather|arrow|jsonl|ndjson|tsv)$/i.test(p) ? 'table' : /\.ipynb$/i.test(p) ? 'notebook' : /\.pyw?$/i.test(p) ? 'python' : /\.(png|jpe?g|gif|svg|webp)$/i.test(p) ? 'image' : /\.csv$/i.test(p) ? 'table' : 'file');
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window onkeydown={onKey} onkeydowncapture={onKeyCapture} />
 
 <div class="app">
   <div class="top">
@@ -104,7 +140,9 @@
       <button class="logo" title="Home" onclick={() => (app.active = null)}>
         <svg viewBox="0 0 64 64" width="28" height="28" aria-hidden="true"><path d="M31.5 9c-9 0-8.4 3.9-8.4 3.9v4.1h8.6v1.2H19.6S14 17.6 14 26.5s4.9 8.6 4.9 8.6h2.9V31s-.2-4.9 4.8-4.9h8.4s4.7.1 4.7-4.5v-7.7S40.4 9 31.5 9z" fill="#4f9cf7" /><path d="M32.5 55c9 0 8.4-3.9 8.4-3.9V47h-8.6v-1.2h12.1S50 46.4 50 37.5s-4.9-8.6-4.9-8.6h-2.9V33s.2 4.9-4.8 4.9H29s-4.7-.1-4.7 4.5v7.7S23.6 55 32.5 55z" fill="#f5c542" /></svg>
       </button>
-      <button class="rail-btn" class:on={app.sideOpen && app.side === 'explorer'} onclick={() => showSide('explorer')} title="Explorer"><Icon name="files" size={21} /></button>
+      <button class="rail-btn" class:on={app.sideOpen && app.side === 'explorer'} onclick={() => showSide('explorer')} title="Explorer (Ctrl+Shift+E)"><Icon name="files" size={21} /></button>
+      <button class="rail-btn" class:on={app.sideOpen && app.side === 'search'} onclick={() => { showSide('search'); tick().then(() => searchPanel?.focus()); }} title="Search in all files (Ctrl+Shift+F)"><Icon name="search" size={20} /></button>
+      <button class="rail-btn" class:on={app.sideOpen && app.side === 'outline'} onclick={() => showSide('outline')} title="Outline of the current file"><Icon name="outline" size={20} /></button>
       <button class="rail-btn" class:on={app.panelOpen && app.panel === 'terminal'} onclick={() => { app.panelOpen = !(app.panelOpen && app.panel === 'terminal'); app.panel = 'terminal'; }} title="Terminal (Ctrl+`)"><Icon name="terminal" size={20} /></button>
       <span class="grow"></span>
       {#if installPrompt}
@@ -117,7 +155,7 @@
 
     {#if app.sideOpen}
       <aside class="side" style="width:{sideWidth}px">
-        {#if app.side === 'explorer'}<Explorer />{:else}<Help />{/if}
+        {#if app.side === 'explorer'}<Explorer />{:else if app.side === 'search'}<Search bind:this={searchPanel} />{:else if app.side === 'outline'}<Outline />{:else}<Help />{/if}
       </aside>
       <div class="vsplit" onpointerdown={(e) => drag(e, 'side')} role="separator" aria-orientation="vertical" aria-label="Resize"></div>
     {/if}
@@ -138,7 +176,8 @@
             </div>
           {/each}
         </div>
-        <div class="content">
+        <div class="content" class:has-split={!!app.split}>
+          <div class="primary">
           {#each app.tabs as t (t.path)}
             <div class="view" class:hidden={t.path !== app.active}>
               {#if t.kind === 'notebook'}
@@ -152,6 +191,29 @@
           {/each}
           {#if !app.activeTab}
             <div class="view scroll"><Welcome /></div>
+          {/if}
+          </div>
+          {#if app.split}
+            {@const sp = app.split}
+            <div class="secondary">
+              <div class="sphead">
+                <span class="ticon {tabIcon(sp)}"><Icon name={tabIcon(sp)} size={13} /></span>
+                <span class="tname">{baseName(sp)}</span>
+                <span class="grow"></span>
+                <button class="tab-x" onclick={closeSplit} title="Close the second editor (Ctrl+\)"><Icon name="x" size={12} /></button>
+              </div>
+              <div class="spbody">
+                {#key sp}
+                  {#if kindOf(sp) === 'notebook'}
+                    <Notebook path={sp} />
+                  {:else if ['image', 'csv', 'data', 'frame'].includes(kindOf(sp))}
+                    <FileViews path={sp} kind={kindOf(sp) as 'image' | 'csv' | 'data' | 'frame'} />
+                  {:else}
+                    <CodeEditor path={sp} />
+                  {/if}
+                {/key}
+              </div>
+            </div>
           {/if}
         </div>
       </div>
@@ -211,6 +273,7 @@
 {/if}
 
 <Dialogs />
+<QuickOpen />
 
 <div class="toasts" aria-live="polite">
   {#each app.toasts as t (t.id)}
@@ -422,6 +485,34 @@
     min-height: 0;
     position: relative;
     background: var(--bg);
+    display: flex;
+  }
+  .primary {
+    flex: 1;
+    min-width: 0;
+    position: relative;
+  }
+  .secondary {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    border-left: 1px solid var(--border);
+  }
+  .sphead {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 4px 0 12px;
+    min-height: 30px;
+    font-size: 12.5px;
+    background: var(--side);
+    border-bottom: 1px solid var(--border);
+  }
+  .spbody {
+    flex: 1;
+    min-height: 0;
+    position: relative;
   }
   .view {
     position: absolute;

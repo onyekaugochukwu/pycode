@@ -5,6 +5,8 @@
   import { app, relPath, flushers } from '../state.svelte';
   import { terminal } from '../terminal/instance';
   import Icon from './Icon.svelte';
+  import DOMPurify from 'dompurify';
+  import { marked } from 'marked';
 
   let { path }: { path: string } = $props();
 
@@ -14,6 +16,13 @@
   let lintTimer: ReturnType<typeof setTimeout> | undefined;
   let loadError = $state('');
   const isPython = $derived(/\.pyw?$/i.test(path));
+  const isMarkdown = $derived(/\.(md|markdown)$/i.test(path));
+  let preview = $state(false);
+  let previewHtml = $state('');
+  function renderPreview() {
+    const e = getEntry(path);
+    if (e) previewHtml = DOMPurify.sanitize(marked.parse(e.model.getValue()) as string);
+  }
 
   async function save() {
     const e = getEntry(path);
@@ -79,8 +88,10 @@
       padding: { top: 8 },
       'semanticHighlighting.enabled': false,
     } as monaco.editor.IStandaloneEditorConstructionOptions);
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => save());
-    editor.addCommand(monaco.KeyCode.F5, () => (isPython ? run() : undefined));
+    // Actions, not addCommand: addCommand shortcuts are global, so with several files open
+    // Ctrl+S / F5 would act on whichever editor was created last.
+    editor.addAction({ id: 'pycode.save', label: 'Save', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS], run: () => void save() });
+    editor.addAction({ id: 'pycode.run-file', label: 'Run this file in the terminal', keybindings: [monaco.KeyCode.F5], run: () => void (isPython ? run() : undefined) });
     editor.onDidChangeModelContent(() => {
       const e = getEntry(path)!;
       app.setDirty(path, e.model.getAlternativeVersionId() !== e.savedVersion);
@@ -90,6 +101,7 @@
         clearTimeout(saveTimer);
         saveTimer = setTimeout(save, 1000);
       }
+      if (preview) renderPreview();
     });
     editor.onDidChangeCursorPosition((e) => (app.cursor = { line: e.position.lineNumber, column: e.position.column }));
     revealers.set(path, (line, column) => {
@@ -131,6 +143,12 @@
   <div class="bar">
     <span class="crumbs">{relPath(path).split('/').join(' › ')}</span>
     <span class="grow"></span>
+    {#if isMarkdown}
+      <button class="btn ghost small" class:on={preview} onclick={() => ((preview = !preview), renderPreview())} title="Show the formatted text next to the editor"><Icon name="eye" size={13} /> Preview</button>
+    {/if}
+    {#if !app.split || app.split !== path}
+      <button class="btn ghost small" onclick={() => app.openToSide(path)} title="Open this file in a second editor next to this one (Ctrl+\)"><Icon name="column" size={13} /></button>
+    {/if}
     {#if isPython}
       <button class="btn ghost small" onclick={() => editor?.getAction('editor.action.formatDocument')?.run()} title="Format with Ruff (Shift+Alt+F)"><Icon name="format" size={13} /> Format</button>
       <button class="btn primary small" onclick={run} disabled={app.status !== 'ready'} title="Save and run in the terminal (F5)"><Icon name="play" size={12} /> Run</button>
@@ -139,7 +157,10 @@
   {#if loadError}
     <div class="error">Could not open {relPath(path)}: {loadError}</div>
   {/if}
-  <div class="editor" bind:this={host}></div>
+  <div class="split">
+    <div class="editor" bind:this={host}></div>
+    {#if preview}<div class="preview markdown">{@html previewHtml}</div>{/if}
+  </div>
 </div>
 
 <style>
@@ -164,9 +185,44 @@
   .grow {
     flex: 1;
   }
-  .editor {
+  .split {
     flex: 1;
     min-height: 0;
+    display: flex;
+  }
+  .editor {
+    flex: 1;
+    min-width: 0;
+  }
+  .preview {
+    flex: 1;
+    min-width: 0;
+    overflow: auto;
+    padding: 16px 28px;
+    border-left: 1px solid var(--border);
+    font-size: 14.5px;
+    line-height: 1.6;
+  }
+  .preview :global(pre),
+  .preview :global(code) {
+    font-family: var(--mono);
+    background: var(--input-bg);
+    border-radius: 4px;
+  }
+  .preview :global(pre) {
+    padding: 10px 12px;
+    overflow: auto;
+  }
+  .preview :global(table) {
+    border-collapse: collapse;
+  }
+  .preview :global(th),
+  .preview :global(td) {
+    border: 1px solid var(--border);
+    padding: 4px 10px;
+  }
+  .on {
+    color: var(--accent) !important;
   }
   .error {
     padding: 16px;
