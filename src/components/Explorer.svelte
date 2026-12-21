@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import { app, ROOT, dirName } from '../state.svelte';
-  import type { FileEntry } from '../python/client';
+  import { localFolders, supported as localSupported } from '../lib/local-folders.svelte';
 
   let menu = $state<{ path: string; dir: boolean; x: number; y: number } | null>(null);
   let dragOver = $state<string | null>(null);
@@ -12,7 +12,7 @@
     if (/\.ipynb$/i.test(name)) return 'notebook';
     if (/\.pyw?$/i.test(name)) return 'python';
     if (/\.(png|jpe?g|gif|svg|webp)$/i.test(name)) return 'image';
-    if (/\.(csv|tsv|xlsx?)$/i.test(name)) return 'table';
+    if (/\.(csv|tsv|xlsx?|xlsm|parquet|feather|arrow|jsonl|ndjson)$/i.test(name)) return 'table';
     return 'file';
   }
 
@@ -110,6 +110,24 @@
       {#if app.tree[ROOT] && !app.tree[ROOT].length}
         <p class="info">No files yet. Create one with the buttons above, or drop files here.</p>
       {/if}
+      {#if localSupported}
+        <div class="localhead">
+          <span>On this computer</span>
+          <button onclick={() => app.openLocalFolder()} title="Work directly on a folder from your computer (Chrome/Edge)"><Icon name="folder" size={13} /> Open folder…</button>
+        </div>
+        {#each localFolders.folders as f (f.mount)}
+          <div class="lroot">
+            <button class="row" onclick={() => f.status === 'connected' ? app.toggleDir(f.mount) : app.reconnectLocal(f)} oncontextmenu={(e) => f.status === 'connected' && openMenu(e, f.mount, true)} title="{f.name} on your computer: changes are saved there directly">
+              <span class="chev" class:open={app.expanded[f.mount] && f.status === 'connected'}><Icon name="chevron" size={11} /></span>
+              <Icon name="folder" size={14} />
+              <span class="name"><b>{f.name}</b></span>
+              {#if f.status === 'loading'}<span class="lstat">loading…</span>{:else if f.status === 'needs-permission'}<span class="lstat warn">click to reconnect</span>{/if}
+            </button>
+            <button class="lclose" onclick={() => app.closeLocal(f)} title="Close this folder (its files stay on your computer)"><Icon name="x" size={11} /></button>
+          </div>
+          {#if f.status === 'connected' && app.expanded[f.mount]}{@render tree(f.mount, 1)}{/if}
+        {/each}
+      {/if}
     {/if}
   </div>
   <div class="foot">
@@ -134,12 +152,14 @@
     <button role="menuitem" onclick={() => act(() => app.newFile(dir, 'notes.txt'))}><Icon name="file" size={14} /> New file…</button>
     <button role="menuitem" onclick={() => act(() => app.newFolder(dir))}><Icon name="newfolder" size={14} /> New folder</button>
     <button role="menuitem" onclick={() => act(() => upload(dir))}><Icon name="upload" size={14} /> Upload files here…</button>
-    {#if m.path !== ROOT}
+    {#if m.path !== ROOT && !/^\/local\/[^/]+$/.test(m.path)}
       <hr />
       {#if !m.dir}<button role="menuitem" onclick={() => act(() => app.download(m.path))}><Icon name="download" size={14} /> Download</button>{/if}
       {#if !m.dir}<button role="menuitem" onclick={() => act(() => (app.dialog = { kind: 'history', path: m.path }))}><Icon name="history" size={14} /> File history…</button>{/if}
       <button role="menuitem" onclick={() => act(() => app.rename(m.path))}><Icon name="type" size={14} /> Rename…</button>
-      <button role="menuitem" class="danger" onclick={() => act(() => app.remove(m.path))}><Icon name="trash" size={14} /> Move to recycle bin</button>
+      {#if !m.path.startsWith('/local/') || m.path.split('/').length > 3}
+        <button role="menuitem" class="danger" onclick={() => act(() => app.remove(m.path))}><Icon name="trash" size={14} /> {m.path.startsWith('/local/') ? 'Delete from computer' : 'Move to recycle bin'}</button>
+      {/if}
     {/if}
   </div>
 {/if}
@@ -255,6 +275,55 @@
   }
   .info.err {
     color: var(--danger);
+  }
+  .localhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 14px 8px 2px 14px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    font-weight: 700;
+  }
+  .localhead button {
+    display: inline-flex;
+    gap: 5px;
+    align-items: center;
+    background: none;
+    border: none;
+    color: var(--accent);
+    font: inherit;
+    font-size: 12px;
+    text-transform: none;
+    letter-spacing: 0;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .lroot {
+    display: flex;
+    align-items: center;
+  }
+  .lstat {
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+  .lstat.warn {
+    color: #e5b450;
+  }
+  .lclose {
+    background: none;
+    border: none;
+    color: var(--text-faint);
+    cursor: pointer;
+    padding: 4px 8px;
+    display: flex;
+  }
+  .lclose:hover {
+    color: var(--text);
   }
   .tip {
     font-size: 11.5px;

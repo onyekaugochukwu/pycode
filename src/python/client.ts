@@ -77,11 +77,13 @@ export class PythonEngine {
   }
 
   call<T = any>(method: string, ...args: unknown[]): Promise<T> {
-    return new Promise((resolve, reject) => {
+    const p = new Promise<T>((resolve, reject) => {
       const id = this.nextId++;
       this.pending.set(id, { resolve, reject });
       this.worker.postMessage({ type: 'call', id, method, args });
     });
+    if (MUTATING.has(method)) p.then(() => mutationListeners.forEach((fn) => fn(method, args[0]))).catch(() => {});
+    return p;
   }
 
   /** Answers a pending input() request (null = Ctrl+D / cancelled). */
@@ -120,5 +122,9 @@ export class PythonEngine {
     await this.ready;
   }
 }
+
+/** Calls that change files; listeners (like local-folder sync) hear about them. */
+const MUTATING = new Set(['write', 'mkdir', 'rename', 'remove', 'trash', 'trashRestore', 'restore']);
+export const mutationListeners = new Set<(method: string, path: unknown) => void>();
 
 export const python = new PythonEngine();

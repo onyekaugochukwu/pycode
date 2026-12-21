@@ -93,7 +93,7 @@
   }
 
   const problemCount = $derived(Object.entries(app.problems).filter(([p]) => app.tabs.some((t) => t.path === p)).reduce((n, [, l]) => n + l.length, 0));
-  const tabIcon = (p: string) => (/\.ipynb$/i.test(p) ? 'notebook' : /\.pyw?$/i.test(p) ? 'python' : /\.(png|jpe?g|gif|svg|webp)$/i.test(p) ? 'image' : /\.csv$/i.test(p) ? 'table' : 'file');
+  const tabIcon = (p: string) => (p.startsWith('frame:') || /\.(parquet|xlsx?|xlsm|feather|arrow|jsonl|ndjson|tsv)$/i.test(p) ? 'table' : /\.ipynb$/i.test(p) ? 'notebook' : /\.pyw?$/i.test(p) ? 'python' : /\.(png|jpe?g|gif|svg|webp)$/i.test(p) ? 'image' : /\.csv$/i.test(p) ? 'table' : 'file');
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -143,7 +143,7 @@
             <div class="view" class:hidden={t.path !== app.active}>
               {#if t.kind === 'notebook'}
                 <Notebook path={t.path} />
-              {:else if t.kind === 'image' || t.kind === 'csv'}
+              {:else if t.kind === 'image' || t.kind === 'csv' || t.kind === 'data' || t.kind === 'frame'}
                 <FileViews path={t.path} kind={t.kind} />
               {:else}
                 <CodeEditor path={t.path} />

@@ -56,6 +56,9 @@ if (import.meta.env.MODE !== 'single' && 'serviceWorker' in navigator && locatio
     .catch(() => {});
 }
 
+// Files in folders opened from the computer may change in other programs.
+window.addEventListener('focus', () => app.checkLocalChanges());
+
 // Save unsaved work if the tab is hidden or closed, and warn before closing with unsaved changes.
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') app.flushAll();

@@ -224,6 +224,44 @@ console.log('\nSingle file (file://)');
     const tables = await p.evaluate(() => document.querySelectorAll('.view:not(.hidden) .outputs table').length);
     check('%%sql results show as tables', tables >= 3, String(tables));
     await p.screenshot({ path: 'test-output/sql.png' });
+
+    // Table viewer for notebook DataFrames; Parquet and Excel previews; Altair and Plotly Express.
+    const dataNb = {
+      nbformat: 4, nbformat_minor: 5, metadata: {},
+      cells: [
+        { cell_type: 'code', id: 'd1', metadata: {}, execution_count: null, outputs: [], source: 'import pandas as pd\nsales = pd.read_csv("data/orders.csv")\nsales.to_parquet("orders.parquet")\nwith pd.ExcelWriter("book.xlsx") as w:\n    sales.head(20).to_excel(w, sheet_name="first", index=False)\n    sales.tail(5).to_excel(w, sheet_name="last", index=False)\nlen(sales)' },
+        { cell_type: 'code', id: 'd2', metadata: {}, execution_count: null, outputs: [], source: 'import altair as alt\nalt.Chart(sales.head(50)).mark_bar().encode(x="status", y="count()")' },
+        { cell_type: 'code', id: 'd3', metadata: {}, execution_count: null, outputs: [], source: 'import plotly.express as px\npx.histogram(sales, x="delivery_fee")' },
+      ],
+    };
+    await p.evaluate((s) => window.pycode.python.call('write', '/workspace/datafeat.ipynb', s), JSON.stringify(dataNb));
+    await p.evaluate(() => window.pycode.app.open('/workspace/datafeat.ipynb'));
+    await p.waitForSelector('.view:not(.hidden) .cell', { timeout: 30000 });
+    await sleep(600);
+    await (await p.evaluateHandle(() => [...document.querySelectorAll('.view:not(.hidden) .bar button')].find((b) => /Run all/.test(b.textContent)))).click();
+    await sleep(500);
+    await p.waitForFunction(() => !window.pycode.app.busy && !document.querySelector('.view:not(.hidden) .spin'), { timeout: 300000 });
+    await p.waitForSelector('.view:not(.hidden) .chart.vega svg, .view:not(.hidden) .chart.vega canvas', { timeout: 60000 }).catch(() => {});
+    const dErr = await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .outputs .error')].map((e) => e.textContent.slice(-300)));
+    check('Altair charts render (Vega-Lite)', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .chart.vega svg, .view:not(.hidden) .chart.vega canvas')), JSON.stringify(dErr));
+    check('Plotly Express charts render', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .chart.plotly .main-svg')), JSON.stringify(dErr));
+    await p.screenshot({ path: 'test-output/altair.png' });
+    await p.evaluate(() => { window.pycode.app.panelOpen = true; window.pycode.app.panel = 'variables'; window.pycode.app.variablesVersion++; });
+    await p.waitForSelector('.pane button.open', { timeout: 20000 }).catch(() => {});
+    await p.evaluate(() => [...document.querySelectorAll('.pane button.open')].find((b) => /sales/.test(b.textContent))?.click());
+    await p.waitForSelector('.view:not(.hidden) .viewer tbody tr', { timeout: 30000 }).catch(() => {});
+    const fv = await p.evaluate(() => document.querySelector('.view:not(.hidden) .viewer .shape')?.textContent ?? '');
+    check('Variables panel opens a DataFrame in the table viewer', /650 rows × 5 columns/.test(fv), fv);
+    await p.evaluate(() => window.pycode.app.open('/workspace/orders.parquet'));
+    await p.waitForSelector('.view:not(.hidden) .viewer tbody tr', { timeout: 60000 }).catch(() => {});
+    check('Parquet files open as tables', /650 rows/.test(await p.evaluate(() => document.querySelector('.view:not(.hidden) .viewer .shape')?.textContent ?? '')));
+    await p.evaluate(() => window.pycode.app.open('/workspace/book.xlsx'));
+    await p.waitForSelector('.view:not(.hidden) .viewer select', { timeout: 60000 }).catch(() => {});
+    const xl1 = await p.evaluate(() => document.querySelector('.view:not(.hidden) .viewer .shape')?.textContent ?? '');
+    await p.select('.view:not(.hidden) .viewer select', 'last').catch(() => {});
+    await sleep(1000);
+    const xl2 = await p.evaluate(() => document.querySelector('.view:not(.hidden) .viewer .shape')?.textContent ?? '');
+    check('Excel files open as tables, with a sheet picker', /^20 rows/.test(xl1) && /^5 rows/.test(xl2), xl1 + ' | ' + xl2);
     const sqlHint = await p.evaluate(async () => {
       await window.pycode.python.call('runCell', '/workspace/notebooks/solved_sql.ipynb', '%%sql\nSELECT * FROM prodcts', 'cell:x');
       return '';
@@ -302,6 +340,31 @@ console.log('\nSingle file (file://)');
   await p.screenshot({ path: 'test-output/present.png' });
   await p.keyboard.down('Control'); await p.keyboard.down('Alt'); await p.keyboard.press('p'); await p.keyboard.up('Alt'); await p.keyboard.up('Control');
   await sleep(300);
+
+  /* ---- data: table viewer, interactive charts ---- */
+  await p.evaluate(() => window.pycode.app.open('/workspace/data/customers.csv'));
+  await p.waitForSelector('.view:not(.hidden) .viewer tbody tr', { timeout: 20000 }).catch(() => {});
+  const csvInfo = await p.evaluate(() => ({
+    rows: document.querySelectorAll('.view:not(.hidden) .viewer tbody tr').length,
+    shape: document.querySelector('.view:not(.hidden) .viewer .shape')?.textContent ?? '',
+  }));
+  check('CSV opens in the table viewer (100 rows per page)', csvInfo.rows === 100 && /rows × 8 columns/.test(csvInfo.shape), JSON.stringify(csvInfo));
+  await p.type('.view:not(.hidden) .viewer .search', 'Lagos');
+  await sleep(700);
+  const matching = await p.evaluate(() => document.querySelector('.view:not(.hidden) .viewer .shape')?.textContent ?? '');
+  const allLagos = await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .viewer tbody tr')].every((tr) => /Lagos/i.test(tr.textContent)));
+  check('table search filters rows', /matching/.test(matching) && allLagos, matching);
+  await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .viewer th .col')].find((b) => /customer_id/.test(b.textContent)).click());
+  await sleep(300);
+  await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .viewer th .col')].find((b) => /customer_id/.test(b.textContent)).click());
+  await sleep(500);
+  const ids = await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .viewer tbody tr')].slice(0, 3).map((tr) => Number(tr.children[1].textContent)));
+  check('clicking a column header sorts (descending on 2nd click)', ids.length === 3 && ids[0] > ids[1] && ids[1] > ids[2], JSON.stringify(ids));
+  await p.evaluate(() => document.querySelector('.view:not(.hidden) .viewer th .infobtn').click());
+  await p.waitForSelector('.view:not(.hidden) .colinfo dl', { timeout: 10000 }).catch(() => {});
+  check('column summary panel', await p.evaluate(() => /Missing/.test(document.querySelector('.view:not(.hidden) .colinfo')?.textContent ?? '')));
+  await p.screenshot({ path: 'test-output/viewer.png' });
+
 
   /* ---- protecting work: history, recycle bin, backups, storage ---- */
   const hidden = await p.evaluate(() => !window.pycode.app.tree['/workspace'].some((f) => f.name === '.pycode'));
@@ -391,7 +454,9 @@ console.log('\nSingle file (file://)');
   await ready(p);
   const after = await p.evaluate(() => window.pycode.app.tree['/workspace'].map((f) => f.name));
   check('files persist after reload', after.includes('demo.py') && after.includes('test.ipynb') && after.includes('note.txt'), after);
-  check('open tabs are restored', await p.evaluate(() => window.pycode.app.tabs.some((t) => t.path.endsWith('test.ipynb'))));
+  await p.waitForFunction(() => window.pycode.app.tabs.length > 0, { timeout: 15000 }).catch(() => {});
+  const tabsNow = await p.evaluate(() => JSON.stringify([window.pycode.app.tabs.map((t) => t.path), localStorage.getItem('pycode:workspace')]));
+  check('open tabs are restored', /test\.ipynb/.test(JSON.parse(tabsNow)[0].join()), tabsNow);
   check('no page errors', errors.length === 0, errors.join('\n'));
   await p.close();
 }
@@ -520,6 +585,75 @@ console.log('\nWeb build over http (like GitHub Pages)');
   await p.setOfflineMode(false);
   const dl = await fetch(url + 'pycode.html', { method: 'HEAD' }).catch(() => null);
   check('pycode.html download is published', dl?.ok === true);
+
+  // Interactive charts: plotly is bundled in the hosted app.
+  const charts = {
+    nbformat: 4, nbformat_minor: 5, metadata: {},
+    cells: [
+      { cell_type: 'code', id: 'p1', metadata: {}, execution_count: null, outputs: [], source: 'import plotly.graph_objects as go\nfig = go.Figure(go.Bar(x=["a", "b", "c"], y=[3, 1, 2]))\nfig' },
+      { cell_type: 'code', id: 'p2', metadata: {}, execution_count: null, outputs: [], source: 'class Scripted:\n    def _repr_html_(self):\n        return "<div id=x>waiting</div><script>document.getElementById(\'x\').textContent = \'scripted ok\'</script>"\nScripted()' },
+    ],
+  };
+  await p.evaluate((s) => window.pycode.python.call('write', '/workspace/charts.ipynb', s), JSON.stringify(charts));
+  await p.evaluate(() => window.pycode.app.open('/workspace/charts.ipynb'));
+  await p.waitForSelector('.view:not(.hidden) .cell', { timeout: 30000 });
+  await sleep(600);
+  await (await p.evaluateHandle(() => [...document.querySelectorAll('.view:not(.hidden) .bar button')].find((b) => /Run all/.test(b.textContent)))).click();
+  await p.waitForSelector('.view:not(.hidden) .chart.plotly .main-svg', { timeout: 120000 }).catch(() => {});
+  check('Plotly figures are interactive charts (offline plotly.js)', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .chart.plotly .main-svg')), await p.evaluate(() => document.querySelector('.view:not(.hidden) .outputs')?.innerText.slice(0, 400)));
+  await sleep(1500);
+  const frameText = await p.evaluate(() => document.querySelector('.view:not(.hidden) iframe')?.getAttribute('sandbox') ?? '');
+  check('HTML with scripts runs in a sandboxed frame', frameText === 'allow-scripts allow-popups', frameText);
+  await p.screenshot({ path: 'test-output/charts.png' });
+
+  // Folders on the computer: a private browser folder stands in for the real folder picker.
+  await p.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle('course-folder', { create: true });
+    const sub = await dir.getDirectoryHandle('week1', { create: true });
+    const w = await (await sub.getFileHandle('hello.py', { create: true })).createWritable();
+    await w.write('print("hello from disk")\n');
+    await w.close();
+    window.showDirectoryPicker = async () => dir;
+  });
+  await p.evaluate(() => window.pycode.app.openLocalFolder());
+  await sleep(1500);
+  const localTree = await p.evaluate(() => JSON.stringify(window.pycode.app.tree['/local/course-folder'] ?? null));
+  check('Open folder… loads a folder from the computer', /week1/.test(localTree), localTree);
+  await typeTerm(p, 'cd /local/course-folder/week1 && python hello.py');
+  t = await waitTerm(p, /hello from disk/);
+  check('scripts in the folder run from the terminal', /hello from disk/.test(t), t.slice(-300));
+  await typeTerm(p, 'echo "x = 1" > made_here.py && cd ~');
+  await sleep(1500);
+  const onDisk = await p.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const dir = await (await root.getDirectoryHandle('course-folder')).getDirectoryHandle('week1');
+    return (await (await dir.getFileHandle('made_here.py')).getFile()).text();
+  }).catch((e) => 'ERR ' + e.message);
+  check('files made in pycode are saved to the real folder', /x = 1/.test(onDisk), onDisk);
+  await p.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const dir = await (await root.getDirectoryHandle('course-folder')).getDirectoryHandle('week1');
+    const w = await (await dir.getFileHandle('from_outside.txt', { create: true })).createWritable();
+    await w.write('edited in another program');
+    await w.close();
+    await window.pycode.app.checkLocalChanges();
+  });
+  const outside = await p.evaluate(() => window.pycode.python.call('read', '/local/course-folder/week1/from_outside.txt')).catch((e) => 'ERR ' + e);
+  check('changes made outside pycode are picked up', outside === 'edited in another program', outside);
+  await p.evaluate(() => window.pycode.python.call('remove', '/local/course-folder/week1/made_here.py'));
+  await sleep(1500);
+  const deleted = await p.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const dir = await (await root.getDirectoryHandle('course-folder')).getDirectoryHandle('week1');
+    try { await dir.getFileHandle('made_here.py'); return false; } catch { return true; }
+  });
+  check('deleting in pycode deletes in the real folder', deleted);
+  const notInBackup = await p.evaluate(async () => {
+    const bytes = await window.pycode.python.call('backup');
+    return !new TextDecoder('latin1').decode(bytes).includes('course-folder');
+  });
+  check('computer folders are left out of backups (they are already on disk)', notInBackup);
 
   // Updates wait for the student: publish a "new version" and check the banner.
   const swPath = join('dist', 'sw.js');

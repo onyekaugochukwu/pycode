@@ -101,6 +101,23 @@ def _mime_bundle(obj):
                     if isinstance(v, tuple):
                         v = v[0]
                     data[mime] = base64.b64encode(v).decode() if isinstance(v, bytes) else str(v)
+        # Interactive charts (Plotly, Altair/Vega-Lite) describe themselves as JSON.
+        fn = getattr(obj, "_repr_mimebundle_", None)
+        if callable(fn):
+            try:
+                try:
+                    bundle = fn(include=None, exclude=None)
+                except TypeError:
+                    bundle = fn()
+                if isinstance(bundle, tuple):
+                    bundle = bundle[0]
+                for k, v in (bundle or {}).items():
+                    if k == "application/vnd.plotly.v1+json" or re.fullmatch(r"application/vnd\.vega(lite)?\.v\d+\+json", k):
+                        data[k] = v
+                    elif k in ("text/html", "image/png", "image/svg+xml") and k not in data:
+                        data[k] = v
+            except Exception:  # noqa: BLE001
+                pass
         if not data and hasattr(obj, "savefig") and hasattr(obj, "get_axes"):
             buf = io.BytesIO()
             obj.savefig(buf, format="png", bbox_inches="tight", dpi=100)
@@ -357,7 +374,29 @@ def _patch_pyplot(module):
     module.show = _show_figures
 
 
-_PATCHES = {"matplotlib.pyplot": _patch_pyplot, "polars": _patch_polars}
+def _patch_plotly_io(pio):
+    """Plotly figures show as interactive charts: fig.show() and a cell's last value."""
+    try:
+        pio.renderers.default = "plotly_mimetype"
+        from plotly.basedatatypes import BaseFigure
+
+        BaseFigure.show = lambda self, *args, **kwargs: display(self)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _patch_altair(alt):
+    try:
+        alt.renderers.enable("mimetype")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        alt.Chart.show = lambda self, *args, **kwargs: display(self)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_PATCHES = {"matplotlib.pyplot": _patch_pyplot, "polars": _patch_polars, "plotly.io": _patch_plotly_io, "altair": _patch_altair}
 
 
 class _ImportHook:
@@ -659,7 +698,7 @@ def _forget_workspace_modules():
     """So that editing helper.py takes effect on the next run."""
     for name, mod in list(sys.modules.items()):
         f = getattr(mod, "__file__", None) or ""
-        if f.startswith(WORKSPACE):
+        if f.startswith((WORKSPACE, "/local/")):
             del sys.modules[name]
 
 
@@ -806,7 +845,154 @@ def variables(nb):
         except Exception:  # noqa: BLE001
             preview = "?"
         preview = " ".join(preview.split())
-        out.append({"name": name, "type": tname, "size": size, "value": preview[:160]})
+        mod = t.__module__
+        table = (mod.startswith(("pandas", "polars")) and t.__name__ in ("DataFrame", "Series", "LazyFrame")) or (mod.startswith("pyarrow") and t.__name__ == "Table") or (mod.startswith("numpy") and getattr(v, "ndim", 0) in (1, 2))
+        out.append({"name": name, "type": tname, "size": size, "value": preview[:160], "table": bool(table)})
+    return json.dumps(out)
+
+
+# ---------------------------------------------------------------- data viewer
+
+_file_frames = {}
+
+
+def _to_pandas(obj):
+    import pandas as pd
+
+    mod = type(obj).__module__
+    name = type(obj).__name__
+    if mod.startswith("pandas") and name == "DataFrame":
+        return obj
+    if mod.startswith("pandas") and name == "Series":
+        return obj.to_frame(name=obj.name if obj.name is not None else "value")
+    if mod.startswith("polars"):
+        if name == "LazyFrame":
+            obj = obj.collect()
+        if name == "Series":
+            obj = obj.to_frame()
+        return pd.DataFrame(obj.to_dict(as_series=False))
+    if mod.startswith("pyarrow"):
+        return obj.to_pandas()
+    if mod.startswith("numpy") and getattr(obj, "ndim", 0) in (1, 2):
+        return pd.DataFrame(obj)
+    raise TypeError(f"Can't show a {name} as a table.")
+
+
+def _file_frame(path, sheet=None):
+    """Reads a data file into pandas (cached until the file changes). Returns (df, sheets)."""
+    import pandas as pd
+
+    st = os.stat(path)
+    key = (path, sheet)
+    cached = _file_frames.get(key)
+    if cached and cached[0] == st.st_mtime:
+        return cached[1], cached[2]
+    ext = os.path.splitext(path)[1].lower()
+    sheets = None
+    if ext in (".xlsx", ".xlsm", ".xls"):
+        xl = pd.ExcelFile(path)
+        sheets = xl.sheet_names
+        df = xl.parse(sheet if sheet in sheets else sheets[0])
+    elif ext == ".parquet":
+        df = pd.read_parquet(path)
+    elif ext in (".feather", ".arrow", ".ipc"):
+        df = pd.read_feather(path)
+    elif ext in (".jsonl", ".ndjson"):
+        df = pd.read_json(path, lines=True)
+    elif ext == ".json":
+        try:
+            df = pd.read_json(path)
+        except ValueError:
+            df = pd.read_json(path, lines=True)
+    elif ext == ".tsv":
+        df = pd.read_csv(path, sep="\t")
+    else:
+        df = pd.read_csv(path)
+    _file_frames[key] = (st.st_mtime, df, sheets)
+    return df, sheets
+
+
+def _cell_text(v):
+    if v is None:
+        return None
+    try:
+        import pandas as pd
+
+        if pd.isna(v):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if isinstance(v, float):
+        return f"{v:.6g}" if abs(v) < 1e15 else repr(v)
+    s = str(v)
+    return s if len(s) <= 500 else s[:500] + "…"
+
+
+def frame_page(spec_json):
+    """One page of a DataFrame for the table viewer.
+    spec: {nb, name} for a notebook variable or {file, sheet}; plus offset, limit, sort, desc, query."""
+    spec = json.loads(spec_json)
+    sheets = None
+    if spec.get("file"):
+        df, sheets = _file_frame(spec["file"], spec.get("sheet"))
+    else:
+        ns = _namespaces.get(spec["nb"], {})
+        if spec["name"] not in ns:
+            return json.dumps({"error": f"`{spec['name']}` doesn't exist any more. Run the notebook again."})
+        df = _to_pandas(ns[spec["name"]])
+    total = len(df)
+    view = df
+    query = (spec.get("query") or "").strip()
+    if query:
+        mask = view.astype(str).apply(lambda c: c.str.contains(query, case=False, regex=False, na=False)).any(axis=1)
+        view = view[mask]
+    sort = spec.get("sort")
+    if sort is not None and sort in [str(c) for c in view.columns]:
+        col = [c for c in view.columns if str(c) == sort][0]
+        try:
+            view = view.sort_values(col, ascending=not spec.get("desc"), kind="stable", na_position="last")
+        except TypeError:
+            view = view.iloc[view[col].astype(str).argsort(kind="stable")[:: -1 if spec.get("desc") else 1]]
+    offset = max(0, int(spec.get("offset", 0)))
+    limit = min(1000, int(spec.get("limit", 100)))
+    page = view.iloc[offset : offset + limit]
+    show_index = not (type(df.index).__name__ == "RangeIndex")
+    return json.dumps(
+        {
+            "columns": [str(c) for c in df.columns],
+            "dtypes": [str(t) for t in df.dtypes],
+            "index": [_cell_text(i) for i in page.index] if show_index else [str(i) for i in page.index],
+            "indexName": (str(df.index.name) if df.index.name is not None else "") if show_index else None,
+            "rows": [[_cell_text(v) for v in row] for row in page.itertuples(index=False, name=None)],
+            "total": total,
+            "matching": len(view),
+            "offset": offset,
+            "sheets": sheets,
+        }
+    )
+
+
+def frame_column(spec_json, column):
+    """Summary of one column for the viewer's column panel."""
+    spec = json.loads(spec_json)
+    if spec.get("file"):
+        df, _ = _file_frame(spec["file"], spec.get("sheet"))
+    else:
+        df = _to_pandas(_namespaces.get(spec["nb"], {})[spec["name"]])
+    col = [c for c in df.columns if str(c) == column][0]
+    s = df[col]
+    out = {"dtype": str(s.dtype), "count": int(s.notna().sum()), "missing": int(s.isna().sum()), "unique": int(s.nunique(dropna=True))}
+    try:
+        import pandas as pd
+
+        if pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s):
+            d = s.describe()
+            out["stats"] = {k: _cell_text(float(d[k])) for k in ("mean", "std", "min", "25%", "50%", "75%", "max") if k in d}
+        else:
+            vc = s.astype(str).value_counts().head(8)
+            out["top"] = [[_cell_text(k), int(v)] for k, v in vc.items()]
+    except Exception:  # noqa: BLE001
+        pass
     return json.dumps(out)
 
 

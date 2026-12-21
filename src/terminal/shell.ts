@@ -94,7 +94,7 @@ export class Shell {
 
   private promptText() {
     if (this.mode === 'repl') return this.replPrompt;
-    const where = this.cwd === ROOT ? '~' : '~' + this.cwd.slice(ROOT.length);
+    const where = this.cwd === ROOT ? '~' : this.cwd.startsWith(ROOT + '/') ? '~' + this.cwd.slice(ROOT.length) : this.cwd;
     return `${C.green}${C.bold}pycode${C.reset}:${C.blue}${C.bold}${where}${C.reset}$ `;
   }
 
@@ -396,8 +396,8 @@ export class Shell {
         return 0;
       case 'cd': {
         const target = this.resolve(plain[0] ?? '~');
-        if (!target.startsWith(ROOT)) {
-          ctx.err(`cd: you can only use folders inside your workspace (~)\n`);
+        if (!target.startsWith(ROOT) && !target.startsWith('/local/')) {
+          ctx.err(`cd: you can only use folders inside your workspace (~) or folders opened from your computer (/local)\n`);
           return 1;
         }
         if (!(await python.call('isDir', target))) {
@@ -502,7 +502,7 @@ export class Shell {
       case 'rm':
         for (const f of plain) {
           const full = this.resolve(f);
-          if (full === ROOT || !full.startsWith(ROOT + '/')) {
+          if (full === ROOT || !(full.startsWith(ROOT + '/') || /^\/local\/[^/]+\/./.test(full))) {
             ctx.err(`rm: refusing to remove ${f}\n`);
             return 1;
           }
@@ -642,7 +642,7 @@ export class Shell {
 }
 
 /** Figures from scripts run in the terminal (plt.show()). */
-export const figureListeners = new Set<(data: Record<string, string>) => void>();
+export const figureListeners = new Set<(data: Record<string, any>) => void>();
 
 function splitTop(s: string, sep: string): string[] {
   const out: string[] = [];

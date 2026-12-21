@@ -1,14 +1,18 @@
 <script lang="ts" module>
   export type NbOutput =
     | { output_type: 'stream'; name: 'stdout' | 'stderr'; text: string }
-    | { output_type: 'display_data'; data: Record<string, string>; metadata: Record<string, unknown> }
-    | { output_type: 'execute_result'; data: Record<string, string>; metadata: Record<string, unknown>; execution_count: number | null }
+    | { output_type: 'display_data'; data: Record<string, any>; metadata: Record<string, unknown> }
+    | { output_type: 'execute_result'; data: Record<string, any>; metadata: Record<string, unknown>; execution_count: number | null }
     | { output_type: 'error'; ename: string; evalue: string; traceback: string[] };
 </script>
 
 <script lang="ts">
   import DOMPurify from 'dompurify';
   import { marked } from 'marked';
+  import Chart from './Chart.svelte';
+  import ScriptFrame from './ScriptFrame.svelte';
+
+  const vegaKey = (d: Record<string, unknown>) => Object.keys(d).find((k) => /^application\/vnd\.vega(lite)?\.v\d+\+json$/.test(k));
 
   let { output }: { output: NbOutput } = $props();
 
@@ -22,12 +26,19 @@
   {#if output.traceback?.length}<pre class="stream stderr error">{output.traceback.join('\n')}</pre>{/if}
 {:else}
   {@const d = output.data}
+  {@const vk = vegaKey(d)}
   {#if output.metadata?.pycode === 'hint'}
     <div class="hint"><span class="bulb">💡</span><div class="html markdown">{@html html(marked.parse(join(d['text/markdown'])) as string)}</div></div>
+  {:else if d['application/vnd.plotly.v1+json']}
+    <Chart kind="plotly" spec={d['application/vnd.plotly.v1+json']} />
+  {:else if vk}
+    <Chart kind="vega" spec={d[vk]} />
   {:else if d['image/png']}
     <img class="figure" alt="Figure" src="data:image/png;base64,{join(d['image/png']).replace(/\s/g, '')}" />
   {:else if d['image/svg+xml']}
     <div class="html">{@html html(join(d['image/svg+xml']))}</div>
+  {:else if d['text/html'] && /<script/i.test(join(d['text/html']))}
+    <ScriptFrame html={join(d['text/html'])} />
   {:else if d['text/html']}
     <div class="html">{@html html(join(d['text/html']))}</div>
   {:else if d['text/markdown']}

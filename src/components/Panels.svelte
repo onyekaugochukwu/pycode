@@ -4,11 +4,12 @@
   import { revealers } from '../editor/models';
   import { figureListeners } from '../terminal/shell';
   import Icon from './Icon.svelte';
+  import Chart from './Chart.svelte';
 
   let { panel }: { panel: 'variables' | 'problems' | 'plots' } = $props();
 
   /* ---- variables of the active notebook ---- */
-  let vars = $state<{ name: string; type: string; size: string; value: string }[]>([]);
+  let vars = $state<{ name: string; type: string; size: string; value: string; table?: boolean }[]>([]);
   $effect(() => {
     app.variablesVersion;
     const nb = app.notebook;
@@ -28,10 +29,11 @@
   }
 
   /* ---- plots from scripts ---- */
-  let plots = $state<string[]>([]);
+  let plots = $state<Record<string, any>[]>([]);
+  const vegaKey = (d: Record<string, unknown>) => Object.keys(d).find((k) => /^application\/vnd\.vega(lite)?\.v\d+\+json$/.test(k));
   figureListeners.add((data) => {
-    if (data['image/png']) {
-      plots = [data['image/png'], ...plots].slice(0, 20);
+    if (data['image/png'] || data['application/vnd.plotly.v1+json'] || vegaKey(data)) {
+      plots = [data, ...plots].slice(0, 20);
       app.panelOpen = true;
       app.panel = 'plots';
     }
@@ -49,7 +51,7 @@
         <thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Value</th></tr></thead>
         <tbody>
           {#each vars as v}
-            <tr><td class="name">{v.name}</td><td class="type">{v.type}</td><td class="size">{v.size}</td><td class="value" title={v.value}>{v.value}</td></tr>
+            <tr><td class="name">{#if v.table}<button class="open" onclick={() => app.openFrame(app.notebook!, v.name)} title="Open in the table viewer"><Icon name="table" size={12} /> {v.name}</button>{:else}{v.name}{/if}</td><td class="type">{v.type}</td><td class="size">{v.size}</td><td class="value" title={v.value}>{v.value}</td></tr>
           {/each}
         </tbody>
       </table>
@@ -74,7 +76,12 @@
     {#if !plots.length}
       <p class="empty">Figures from scripts (plt.show()) appear here. In notebooks they appear under the cell.</p>
     {:else}
-      {#each plots as p}<img alt="Figure" src="data:image/png;base64,{p}" />{/each}
+      {#each plots as p}
+        {@const vk = vegaKey(p)}
+        {#if p['application/vnd.plotly.v1+json']}<div class="ichart"><Chart kind="plotly" spec={p['application/vnd.plotly.v1+json']} /></div>
+        {:else if vk}<div class="ichart"><Chart kind="vega" spec={p[vk]} /></div>
+        {:else}<img alt="Figure" src="data:image/png;base64,{p['image/png']}" />{/if}
+      {/each}
     {/if}
   </div>
 {/if}
@@ -112,6 +119,18 @@
   }
   .name {
     color: var(--fn-color, #82aaff);
+  }
+  .open {
+    background: none;
+    border: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    padding: 0;
+    display: inline-flex;
+    gap: 5px;
+    align-items: center;
+    text-decoration: underline dotted;
   }
   .type,
   .size {
@@ -163,6 +182,9 @@
     flex-wrap: wrap;
     align-items: flex-start;
     padding: 10px 12px;
+  }
+  .ichart {
+    width: min(900px, 100%);
   }
   .plots img {
     max-height: 100%;

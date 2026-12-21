@@ -17,11 +17,17 @@ const version = JSON.parse(readFileSync('node_modules/pyodide/package.json', 'ut
 const CDN = `https://cdn.jsdelivr.net/pyodide/v${version}/full/`;
 
 /** Shipped in the hosted app and the installable app. */
-const FULL = ['numpy', 'pandas', 'matplotlib', 'scipy', 'scikit-learn', 'statsmodels', 'polars', 'duckdb', 'pyarrow', 'jedi', 'micropip', 'pytest', 'openpyxl'];
+const FULL = ['numpy', 'pandas', 'matplotlib', 'scipy', 'scikit-learn', 'statsmodels', 'polars', 'duckdb', 'pyarrow', 'altair', 'narwhals', 'xlrd', 'jedi', 'micropip', 'pytest'];
 /** Shipped inside the single pycode.html file (kept smaller). */
 const SINGLE = ['numpy', 'pandas', 'matplotlib', 'duckdb', 'jedi', 'micropip', 'pytest'];
 /** Pure-Python packages that aren't in Pyodide's lock file, taken from PyPI. */
-const EXTRA = [{ name: 'seaborn', depends: ['numpy', 'pandas', 'matplotlib'], imports: ['seaborn'], single: false }];
+// Pure-Python packages that aren't in Pyodide's package set: bundled straight from PyPI.
+const EXTRA = [
+  { name: 'seaborn', depends: ['numpy', 'pandas', 'matplotlib'], imports: ['seaborn'], single: false },
+  { name: 'et-xmlfile', depends: [], imports: ['et_xmlfile'], single: false },
+  { name: 'openpyxl', depends: ['et-xmlfile'], imports: ['openpyxl'], single: false },
+  { name: 'plotly', depends: ['narwhals', 'packaging'], imports: ['plotly', '_plotly_utils'], single: false },
+];
 
 function closure(names) {
   const seen = new Set();

@@ -1,10 +1,11 @@
 import { python, type FileEntry, type PyEvent } from './python/client';
 import { editorState, type Problem } from './editor/setup';
 import { sampleFiles } from './sample/sample';
+import { localFolders } from './lib/local-folders.svelte';
 
 export const ROOT = '/workspace';
 
-export type TabKind = 'code' | 'notebook' | 'image' | 'csv';
+export type TabKind = 'code' | 'notebook' | 'image' | 'csv' | 'data' | 'frame';
 
 export interface Tab {
   path: string;
@@ -78,14 +79,23 @@ function save(key: string, v: unknown) {
   } catch {}
 }
 
+/** A notebook variable shown in the table viewer has the tab path `frame:<notebook>#<name>`. */
+export const frameOf = (path: string) => {
+  const m = /^frame:(.*)#([^#]+)$/.exec(path);
+  return m ? { nb: m[1], name: m[2] } : null;
+};
+
 export function kindOf(path: string): TabKind {
+  if (path.startsWith('frame:')) return 'frame';
   if (/\.ipynb$/i.test(path)) return 'notebook';
+  if (/\.(parquet|xlsx|xlsm|xls|feather|arrow|jsonl|ndjson)$/i.test(path)) return 'data';
+  if (/\.tsv$/i.test(path)) return 'csv';
   if (/\.(png|jpe?g|gif|svg|webp)$/i.test(path)) return 'image';
   if (/\.csv$/i.test(path)) return 'csv';
   return 'code';
 }
 
-export const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
+export const baseName = (p: string) => (p.startsWith('frame:') ? `${frameOf(p)?.name} (table)` : p.slice(p.lastIndexOf('/') + 1));
 export const dirName = (p: string) => p.slice(0, p.lastIndexOf('/')) || '/';
 export const relPath = (p: string) => (p === ROOT ? '~' : p.startsWith(ROOT + '/') ? p.slice(ROOT.length + 1) : p);
 
@@ -154,6 +164,11 @@ class AppState {
       localStorage.setItem('pycode:first-use', String(this.firstUse));
     }
     this.protectStorage();
+    localFolders.onChange = () => {
+      for (const f of localFolders.folders) if (f.status === 'connected') this.refresh(f.mount);
+    };
+    localFolders.onError = (msg) => this.toast('error', msg);
+    await localFolders.restore();
     const ws = load<{ tabs: string[]; active: string | null }>('workspace', { tabs: [], active: null });
     for (const p of ws.tabs) if (await python.call('exists', p)) this.tabs.push({ path: p, kind: kindOf(p), dirty: false });
     this.active = this.tabs.some((t) => t.path === ws.active) ? ws.active : (this.tabs[0]?.path ?? null);
@@ -171,6 +186,7 @@ class AppState {
         this.refreshAll();
         this.variablesVersion++;
         this.refreshStorage();
+        localFolders.schedule();
       }
     } else if (e.event === 'status') {
       this.statusText = e.data.text;
@@ -218,7 +234,7 @@ class AppState {
     if (!this.tabs.some((t) => t.path === path)) this.tabs.push({ path, kind: kindOf(path), dirty: false });
     this.active = path;
     if (kindOf(path) === 'notebook') this.notebook = path;
-    this.expandTo(path);
+    if (!path.startsWith('frame:')) this.expandTo(path);
     this.persistTabs();
   }
 
@@ -232,8 +248,13 @@ class AppState {
     this.persistTabs();
   }
 
+  /** Opens a notebook variable (DataFrame, Series…) in the table viewer. */
+  openFrame(nb: string, name: string) {
+    this.open(`frame:${nb}#${name}`);
+  }
+
   persistTabs() {
-    save('workspace', { tabs: this.tabs.map((t) => t.path), active: this.active });
+    save('workspace', { tabs: this.tabs.map((t) => t.path).filter((p) => !p.startsWith('frame:')), active: this.active?.startsWith('frame:') ? null : this.active });
   }
 
   setDirty(path: string, dirty: boolean) {
@@ -292,9 +313,16 @@ class AppState {
 
   /** Moves a file or folder to the recycle bin (with Undo). */
   async remove(path: string) {
+    const local = localFolders.owns(path);
+    if (local && !window.confirm(`Delete ${baseName(path)} from the folder on your computer (${local.name})? This can't be undone in pycode.`)) return;
     for (const t of [...this.tabs]) if (t.path === path || t.path.startsWith(path + '/')) {
       t.dirty = false;
       this.close(t.path);
+    }
+    if (local) {
+      await python.call('remove', path);
+      await this.refresh(dirName(path));
+      return;
     }
     const id: string = await python.call('trash', path);
     await this.refresh(dirName(path));
@@ -404,6 +432,46 @@ class AppState {
   async flushAll() {
     await Promise.all([...flushers].map((f) => f()));
     await python.call('sync').catch(() => {});
+    await localFolders.flush();
+  }
+
+  /* ---------------- folders on the computer ---------------- */
+
+  async openLocalFolder() {
+    try {
+      const f = await localFolders.open();
+      if (f) {
+        this.expanded[f.mount] = true;
+        await this.refresh(f.mount);
+        this.toast('success', `Opened ${f.name} from your computer. Changes are saved straight to that folder.${f.skipped ? ` (${f.skipped} file(s) over 50 MB were left out.)` : ''}`);
+      }
+    } catch (e: any) {
+      if (e?.name !== 'AbortError') this.toast('error', `Couldn't open the folder: ${e?.message ?? e}`);
+    }
+  }
+
+  async reconnectLocal(f: (typeof localFolders.folders)[number]) {
+    try {
+      await localFolders.reconnect(f);
+      this.expanded[f.mount] = true;
+      await this.refresh(f.mount);
+    } catch (e: any) {
+      this.toast('error', String(e?.message ?? e));
+    }
+  }
+
+  async closeLocal(f: (typeof localFolders.folders)[number]) {
+    for (const t of [...this.tabs]) if (t.path.startsWith(f.mount + '/')) this.close(t.path);
+    await localFolders.close(f);
+  }
+
+  /** Picks up files changed in the folder by other programs. */
+  async checkLocalChanges() {
+    if (!localFolders.folders.length || this.busy) return;
+    if (await localFolders.fromDisk()) {
+      for (const f of localFolders.folders) await this.refresh(f.mount);
+      await this.refreshAll();
+    }
   }
 
   async upload(files: File[], dir = ROOT) {

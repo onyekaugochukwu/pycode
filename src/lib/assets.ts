@@ -33,8 +33,17 @@ export function getAsset(name: string): Promise<Uint8Array> {
         // A package that wasn't bundled: try the internet.
         if (!name.startsWith('pkg/')) throw new Error(`Missing file ${name}`);
         if (!navigator.onLine) throw new Error(`${name.slice(4)} isn't included offline. Connect to the internet once to download it.`);
-        const r = await fetch(CDN + name.slice(4));
-        if (!r.ok) throw new Error(`Could not download ${name.slice(4)} (${r.status})`);
+        const file = name.slice(4);
+        let r = await fetch(CDN + file).catch(() => null);
+        if (!r?.ok && /-none-any\.whl$/.test(file)) {
+          // Pure-Python wheels pycode takes from PyPI (plotly, openpyxl, seaborn…):
+          // PyPI's JSON API gives the file's download address (both allow browser downloads).
+          const [project, version] = file.split('-');
+          const meta = await fetch(`https://pypi.org/pypi/${project}/${version}/json`).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+          const url = meta?.urls?.find((u: { filename: string; url: string }) => u.filename === file)?.url;
+          if (url) r = await fetch(url).catch(() => null);
+        }
+        if (!r?.ok) throw new Error(`Could not download ${file} (${r?.status ?? 'offline'})`);
         return new Uint8Array(await r.arrayBuffer());
       }
       let bytes: Uint8Array;

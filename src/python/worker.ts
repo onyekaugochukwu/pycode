@@ -303,6 +303,30 @@ const handlers: Record<string, (...args: any[]) => any> = {
     rm(path);
     await syncFs();
   },
+  /** Writes a file without saving to browser storage (for folders on the computer, kept in memory). */
+  localWrite(path: string, data: Uint8Array) {
+    const dir = path.slice(0, path.lastIndexOf('/'));
+    if (dir) py.FS.mkdirTree(dir);
+    py.FS.writeFile(path, data);
+    return Number(py.FS.stat(path).mtime);
+  },
+  /** Every file and folder under `dir`, with size and modification time. */
+  scan(dir: string) {
+    const FS = py.FS;
+    const out: { path: string; dir: boolean; size: number; mtime: number }[] = [];
+    const walk = (d: string) => {
+      for (const n of FS.readdir(d)) {
+        if (n === '.' || n === '..') continue;
+        const p = `${d}/${n}`;
+        const st = FS.stat(p);
+        const isDir = FS.isDir(st.mode);
+        out.push({ path: p, dir: isDir, size: st.size, mtime: Number(st.mtime) });
+        if (isDir) walk(p);
+      }
+    };
+    if (FS.analyzePath(dir).exists) walk(dir);
+    return out;
+  },
   exists(path: string) {
     return py.FS.analyzePath(path).exists;
   },
@@ -352,6 +376,19 @@ const handlers: Record<string, (...args: any[]) => any> = {
     });
   },
   sqlSchema: (nb: string) => JSON.parse(kernel.sql_schema(nb)),
+  async framePage(spec: { file?: string; nb?: string; name?: string; [k: string]: unknown }) {
+    if (spec.file) {
+      const ext = spec.file.slice(spec.file.lastIndexOf('.')).toLowerCase();
+      const extra = ext === '.parquet' || ext === '.feather' || ext === '.arrow' ? 'import pyarrow' : ext === '.xls' ? 'import xlrd' : /\.xls[xm]$/.test(ext) ? 'import openpyxl' : '';
+      await loadImports(`import pandas\n${extra}`);
+    }
+    return JSON.parse(kernel.frame_page(JSON.stringify(spec)));
+  },
+  frameColumn: (spec: object, column: string) => JSON.parse(kernel.frame_column(JSON.stringify(spec), column)),
+  async plotlyJs() {
+    await loadImports('import plotly');
+    return py.FS.readFile(py.runPython('import plotly, os; os.path.join(os.path.dirname(plotly.__file__), "package_data", "plotly.min.js")'), { encoding: 'utf8' });
+  },
   restartNotebook(nb: string) {
     kernel.restart(nb);
   },
