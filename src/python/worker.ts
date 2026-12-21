@@ -185,13 +185,25 @@ _m
   py.runPython(`exec(compile(${JSON.stringify(kernelSource)}, "<pycode-kernel>", "exec"), _m.__dict__)`, { globals: py.toPy({ _m: mod }) as any });
   py.runPython(`exec(compile(${JSON.stringify(hintsSource)}, "<pycode-kernel>", "exec"), _m.__dict__)`, { globals: py.toPy({ _m: mod }) as any });
   kernel = mod;
+  // Lets Python load a bundled package on first import, even inside libraries. Only bundled
+  // ones: libraries probe for optional packages, and that mustn't start internet downloads.
+  const importMap: Record<string, string> = {};
+  for (const p of lockPackages) {
+    if (!bundledFiles.has(p.file_name)) continue;
+    for (const name of (p as { imports?: string[] }).imports ?? []) importMap[name] ??= p.name;
+  }
+  kernel.set_import_map(JSON.stringify(importMap));
 }
 
 /** Loads packages a piece of code imports (pandas, numpy…) before running it. */
 async function loadImports(code: string) {
   try {
-    // Polars' Parquet functions use pyarrow in the browser (see kernel.py); load it up front when needed.
-    if (/\bpolars\b/.test(code) && /parquet|ipc|feather|\.arrow/i.test(code)) code += '\nimport pyarrow\n';
+    // Engines that libraries import only when needed (pandas → pyarrow for Parquet, openpyxl
+    // for Excel; Polars → pyarrow): load them up front. (Python also loads them on demand,
+    // but only in browsers with JSPI.)
+    if (/parquet|feather|\.arrow|\bipc\b/i.test(code)) code += '\nimport pyarrow\n';
+    if (/excel|\.xlsx|\.xlsm/i.test(code)) code += '\nimport openpyxl\n';
+    if (/\.xls\b/i.test(code)) code += '\nimport xlrd\n';
     await py.loadPackagesFromImports(code, {
       messageCallback: (m: string) => {
         if (/^Loading|^Loaded/.test(m)) post({ type: 'event', event: 'status', data: { text: m } });

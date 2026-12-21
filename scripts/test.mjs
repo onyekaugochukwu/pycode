@@ -757,6 +757,15 @@ console.log('\nWeb build over http (like GitHub Pages)');
   const dl = await fetch(url + 'pycode.html', { method: 'HEAD' }).catch(() => null);
   check('pycode.html download is published', dl?.ok === true);
 
+  // Bundled packages load on first import even when the import is hidden inside a library
+  // (pandas imports pyarrow for Parquet and openpyxl for Excel only when needed).
+  if (hasPkg('xlrd')) {
+    await p.evaluate(() => window.pycode.python.call('write', '/workspace/hidden.py', 'import importlib\nname = "xl" + "rd"\nmod = importlib.import_module(name)\nprint("loaded", mod.__name__)\n'));
+    await typeTerm(p, 'python hidden.py');
+    const hidden = (await waitTerm(p, /python hidden\.py[\s\S]*(loaded xlrd|Error)/, 60000)).split('python hidden.py').pop();
+    check('bundled packages load on first import, even hidden imports', /loaded xlrd/.test(hidden), hidden.slice(-300));
+  }
+
   // Interactive charts: plotly is bundled in the hosted app.
   const charts = {
     nbformat: 4, nbformat_minor: 5, metadata: {},
@@ -795,7 +804,7 @@ console.log('\nWeb build over http (like GitHub Pages)');
   await sleep(500);
   await p.waitForFunction(() => !window.pycode.app.busy && !document.querySelector('.view:not(.hidden) .spin'), { timeout: 300000 });
   await p.waitForSelector('.view:not(.hidden) .chart.vega svg, .view:not(.hidden) .chart.vega canvas', { timeout: 60000 }).catch(() => {});
-  const dErr = await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .outputs .error')].map((e) => e.textContent.slice(-300)));
+  const dErr = await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .outputs .error, .view:not(.hidden) .outputs pre.stderr')].map((e) => e.textContent.slice(-300)));
   check('Altair charts render (Vega-Lite)', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .chart.vega svg, .view:not(.hidden) .chart.vega canvas')), JSON.stringify(dErr));
   check('Plotly Express charts render', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .chart.plotly .main-svg')), JSON.stringify(dErr));
   await p.screenshot({ path: 'test-output/altair.png' });

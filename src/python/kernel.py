@@ -430,6 +430,42 @@ class _ImportHook:
 sys.meta_path.insert(0, _ImportHook())
 
 
+_import_map = {}
+
+
+def set_import_map(data):
+    """{import name: package name} for every package pycode can load (from Pyodide's lock file)."""
+    _import_map.update(json.loads(data))
+
+
+class _AutoLoader:
+    """Loads a bundled package the moment Python asks for it, even when the import is
+    hidden inside a library (pandas loads pyarrow for Parquet and openpyxl for Excel
+    only when needed). Runs last, so only for modules that aren't loaded yet."""
+
+    def find_spec(self, name, path, target=None):
+        if "." in name or name not in _import_map:
+            return None
+        try:
+            from pyodide.ffi import can_run_sync, run_sync
+            import pyodide_js
+
+            if not can_run_sync():
+                return None
+            run_sync(pyodide_js.loadPackage(_import_map[name], messageCallback=lambda *_: None))
+        except Exception:  # noqa: BLE001
+            return None
+        importlib.invalidate_caches()
+        sys.meta_path.remove(self)
+        try:
+            return importlib.util.find_spec(name)
+        finally:
+            sys.meta_path.append(self)
+
+
+sys.meta_path.append(_AutoLoader())
+
+
 # ---------------------------------------------------------------- errors
 
 def _report(exc):
