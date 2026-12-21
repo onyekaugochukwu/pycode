@@ -805,7 +805,11 @@ console.log('\nWeb build over http (like GitHub Pages)');
   await p.waitForFunction(() => !window.pycode.app.busy && !document.querySelector('.view:not(.hidden) .spin'), { timeout: 300000 });
   await p.waitForSelector('.view:not(.hidden) .chart.vega svg, .view:not(.hidden) .chart.vega canvas', { timeout: 60000 }).catch(() => {});
   const dErr = await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .outputs .error, .view:not(.hidden) .outputs pre.stderr')].map((e) => e.textContent.slice(-300)));
-  check('Altair charts render (Vega-Lite)', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .chart.vega svg, .view:not(.hidden) .chart.vega canvas')), JSON.stringify(dErr));
+  const altairOut = await p.evaluate(() => {
+    const c = document.querySelectorAll('.view:not(.hidden) .cell')[1];
+    return { text: c?.querySelector('.outputs')?.innerText.slice(0, 500), html: c?.querySelector('.outputs')?.innerHTML.slice(0, 600) };
+  });
+  check('Altair charts render (Vega-Lite)', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .chart.vega svg, .view:not(.hidden) .chart.vega canvas')), JSON.stringify({ dErr, altairOut }));
   check('Plotly Express charts render', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .chart.plotly .main-svg')), JSON.stringify(dErr));
   await p.screenshot({ path: 'test-output/altair.png' });
   await p.evaluate(() => { window.pycode.app.panelOpen = true; window.pycode.app.panel = 'variables'; window.pycode.app.variablesVersion++; });
