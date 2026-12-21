@@ -63,7 +63,16 @@ const CACHE = 'pycode-' + VERSION;
 const FILES = ${JSON.stringify(['./', ...files])};
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  // First install: take over straight away. An update instead waits until the page
+  // says so (the student clicks "Reload" on the update banner), so pycode never
+  // switches versions in the middle of a lesson.
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => {
+    if (!self.registration.active) return self.skipWaiting();
+  }));
+});
+
+self.addEventListener('message', (e) => {
+  if (e.data === 'skip-waiting') self.skipWaiting();
 });
 
 self.addEventListener('activate', (e) => {

@@ -4,7 +4,7 @@
 // 2. dist/ served over http, like GitHub Pages: service worker, isolation, offline.
 import puppeteer from 'puppeteer-core';
 import { createServer } from 'node:http';
-import { readFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
 import { resolve, join, extname } from 'node:path';
 
 mkdirSync('test-output', { recursive: true });
@@ -194,6 +194,88 @@ console.log('\nSingle file (file://)');
     console.log('  - pandas not bundled here; skipping the pandas notebook test');
   }
 
+  /* ---- protecting work: history, recycle bin, backups, storage ---- */
+  const hidden = await p.evaluate(() => !window.pycode.app.tree['/workspace'].some((f) => f.name === '.pycode'));
+  check('Explorer hides the history/bin folder', hidden);
+  await p.evaluate(async () => {
+    const a = window.pycode.app;
+    await a.writeFile('/workspace/hist.py', 'v = 1\n');
+    await a.writeFile('/workspace/hist.py', 'v = 2\n');
+  });
+  let hist = await p.evaluate(() => window.pycode.python.call('history', '/workspace/hist.py'));
+  check('saving keeps the previous version in the file history', hist.length === 1, JSON.stringify(hist));
+  await p.evaluate(async (t) => window.pycode.app.restoreVersion('/workspace/hist.py', t), hist[0]?.time);
+  const restoredText = await p.evaluate(() => window.pycode.python.call('read', '/workspace/hist.py'));
+  hist = await p.evaluate(() => window.pycode.python.call('history', '/workspace/hist.py'));
+  check('restoring a version brings it back and keeps the replaced one', restoredText === 'v = 1\n' && hist.length === 2, restoredText + JSON.stringify(hist));
+  await p.evaluate(() => window.pycode.app.open('/workspace/hist.py'));
+  await p.evaluate(() => (window.pycode.app.dialog = { kind: 'history', path: '/workspace/hist.py' }));
+  await p.waitForSelector('.dialog .versions button', { timeout: 10000 }).catch(() => {});
+  await sleep(1200);
+  check('history dialog shows versions and a diff', await p.evaluate(() => document.querySelectorAll('.dialog .versions button').length === 2 && !!document.querySelector('.dialog .diff .monaco-diff-editor')));
+  await p.screenshot({ path: 'test-output/history.png' });
+  await p.evaluate(() => (window.pycode.app.dialog = null));
+
+  await p.evaluate(() => window.pycode.app.remove('/workspace/hist.py'));
+  await sleep(300);
+  const gone = await p.evaluate(() => window.pycode.python.call('exists', '/workspace/hist.py'));
+  const binList = await p.evaluate(() => window.pycode.python.call('trashList'));
+  check('deleting moves the file to the recycle bin', !gone && binList.some((b) => b.path === '/workspace/hist.py'), JSON.stringify(binList));
+  const undo = await p.evaluateHandle(() => [...document.querySelectorAll('.toast .taction')].find((b) => b.textContent === 'Undo'));
+  check('a toast offers Undo', await p.evaluate((b) => !!b, undo));
+  if (await p.evaluate((b) => !!b, undo)) await undo.click();
+  await sleep(800);
+  check('Undo puts the file back', await p.evaluate(() => window.pycode.python.call('exists', '/workspace/hist.py')));
+  hist = await p.evaluate(() => window.pycode.python.call('history', '/workspace/hist.py'));
+  check('history survives delete + restore', hist.length === 2, JSON.stringify(hist));
+
+  // Backup and restore.
+  const zip = await p.evaluate(async () => Array.from(await window.pycode.python.call('backup')));
+  await p.evaluate((bytes) => window.pycode.python.call('write', '/tmp/b.zip', new Uint8Array(bytes)), zip);
+  await typeTerm(p, 'python -c "import zipfile; n = zipfile.ZipFile(\'/tmp/b.zip\').namelist(); print(\'ZIPOK\', \'welcome.py\' in n, \'hist.py\' in n, any(x.startswith(\'.pycode\') for x in n))"');
+  t = await waitTerm(p, /ZIPOK \w+ \w+ \w+/);
+  check('backup .zip has the files and leaves out history/bin', /ZIPOK True True False/.test(t), t.slice(-300));
+  await p.evaluate(() => window.pycode.python.call('remove', '/workspace/welcome.py'));
+  await p.evaluate(async (bytes) => {
+    const f = new File([new Uint8Array(bytes)], 'backup.zip');
+    await window.pycode.app.restore(f, false);
+  }, zip);
+  check('restore (add) brings deleted files back', await p.evaluate(() => window.pycode.python.call('exists', '/workspace/welcome.py')));
+  await p.evaluate(() => window.pycode.python.call('write', '/workspace/extra_after_backup.txt', 'x'));
+  await p.evaluate(async (bytes) => window.pycode.app.restore(new File([new Uint8Array(bytes)], 'backup.zip'), true), zip);
+  const afterReplace = await p.evaluate(async () => ({
+    extra: await window.pycode.python.call('exists', '/workspace/extra_after_backup.txt'),
+    welcome: await window.pycode.python.call('exists', '/workspace/welcome.py'),
+    inBin: (await window.pycode.python.call('trashList')).some((b) => b.path === '/workspace/extra_after_backup.txt'),
+  }));
+  check('restore (replace) matches the backup and bins the rest', !afterReplace.extra && afterReplace.welcome && afterReplace.inBin, JSON.stringify(afterReplace));
+
+  await p.evaluate(() => window.pycode.app.refreshStorage());
+  await sleep(300);
+  const st = await p.evaluate(() => JSON.parse(JSON.stringify(window.pycode.app.storage)));
+  check('storage meter: size, history, bin, largest files', st && st.files > 5 && st.bytes > 0 && st.historyBytes > 0 && st.trashBytes > 0 && st.largest.length > 0, JSON.stringify(st));
+
+  // Unsaved edits are saved when the tab is hidden (closing, switching apps).
+  await p.evaluate(() => (window.pycode.app.settings.autoSave = false));
+  await p.evaluate(() => window.pycode.app.open('/workspace/hist.py'));
+  await sleep(800);
+  await p.click('.view:not(.hidden) .monaco-editor .view-lines');
+  await p.keyboard.down('Control');
+  await p.keyboard.press('End');
+  await p.keyboard.up('Control');
+  await p.keyboard.type('# typed just before closing');
+  await p.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await sleep(800);
+  await p.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    window.pycode.app.settings.autoSave = true;
+  });
+  const flushed = await p.evaluate(() => window.pycode.python.call('read', '/workspace/hist.py'));
+  check('unsaved edits are saved when the tab is hidden', /typed just before closing/.test(flushed), flushed);
+
   // Files survive a reload.
   await sleep(1500);
   await p.reload();
@@ -329,6 +411,26 @@ console.log('\nWeb build over http (like GitHub Pages)');
   await p.setOfflineMode(false);
   const dl = await fetch(url + 'pycode.html', { method: 'HEAD' }).catch(() => null);
   check('pycode.html download is published', dl?.ok === true);
+
+  // Updates wait for the student: publish a "new version" and check the banner.
+  const swPath = join('dist', 'sw.js');
+  const swOriginal = readFileSync(swPath, 'utf8');
+  writeFileSync(swPath, swOriginal.replace(/const VERSION = "([^"]+)"/, 'const VERSION = "$1-next"'));
+  try {
+    await p.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
+    await p.waitForSelector('.banner', { timeout: 30000 }).catch(() => {});
+    const bannerText = await p.evaluate(() => document.querySelector('.banner')?.textContent ?? '');
+    check('a new version shows an update banner instead of switching', /new version/i.test(bannerText), bannerText);
+    const oldController = await p.evaluate(() => navigator.serviceWorker.controller?.scriptURL);
+    const nav = p.waitForNavigation({ timeout: 30000 }).catch(() => null);
+    await p.evaluate(() => [...document.querySelectorAll('.banner button')].find((b) => /Reload/.test(b.textContent))?.click());
+    await nav;
+    await ready(p);
+    const v = await p.evaluate(async () => (await caches.keys()).join(','));
+    check('Reload now switches to the new version', /-next/.test(v) && !!oldController, v);
+  } finally {
+    writeFileSync(swPath, swOriginal);
+  }
   check('no page errors', errors.length === 0, errors.join('\n'));
   await p.close();
   server.close();

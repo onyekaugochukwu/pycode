@@ -4,7 +4,7 @@
   import { marked } from 'marked';
   import { monaco } from '../editor/setup';
   import { python } from '../python/client';
-  import { app, relPath } from '../state.svelte';
+  import { app, relPath, flushers } from '../state.svelte';
   import CellEditor from './CellEditor.svelte';
   import Output, { type NbOutput } from './Output.svelte';
   import Icon from './Icon.svelte';
@@ -260,7 +260,11 @@
     });
   });
 
+  const flush = () => (app.tabs.find((t) => t.path === path)?.dirty ? save() : undefined);
+  flushers.add(flush);
+
   onDestroy(() => {
+    flushers.delete(flush);
     unlisten?.();
     if (saveTimer && app.settings.autoSave) save();
     clearTimeout(saveTimer);

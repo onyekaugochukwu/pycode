@@ -1,5 +1,11 @@
 <script lang="ts">
-  import { app } from '../state.svelte';
+  import { app, formatBytes, relPath, BIG_WORKSPACE } from '../state.svelte';
+  import Icon from './Icon.svelte';
+
+  let restoreInput: HTMLInputElement;
+  $effect(() => {
+    app.refreshStorage();
+  });
   import { lock } from '../lib/assets';
   import { files } from 'virtual:pycode-assets';
 
@@ -62,7 +68,40 @@
 
   <section>
     <h3>Your files</h3>
-    <p>Your files are kept in this browser on this computer. To move work to another computer, right-click a file and choose <b>Download</b>, then upload it there.</p>
+    <p>Your files are kept in this browser on this computer. A backup is one .zip of everything: keep it on Google Drive or email it to yourself, and use it to move your work to another computer.</p>
+    <div class="btns">
+      <button class="btn small primary" onclick={() => app.backup()}><Icon name="archive" size={13} /> Download backup</button>
+      <button class="btn small" onclick={() => restoreInput.click()}><Icon name="restore" size={13} /> Restore from backup…</button>
+      <button class="btn small" onclick={() => (app.dialog = { kind: 'bin' })}><Icon name="trash" size={13} /> Recycle bin</button>
+    </div>
+    <p class="small">{app.lastBackup ? `Last backup: ${new Date(app.lastBackup).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : 'No backup downloaded yet.'}</p>
+    {#if app.storage}
+      {@const st = app.storage}
+      <dl class="usage">
+        <dt>Your files</dt><dd>{formatBytes(st.bytes)} · {st.files} file{st.files === 1 ? '' : 's'}</dd>
+        <dt>File history</dt><dd>{formatBytes(st.historyBytes)}</dd>
+        <dt>Recycle bin</dt><dd>{formatBytes(st.trashBytes)}</dd>
+        {#if st.quota}<dt>pycode in total</dt><dd>{formatBytes(st.used)} (includes the app itself)</dd>{/if}
+      </dl>
+      <div class="meter" title="Your files compared with the 200 MB guideline"><span class:warn={st.bytes > BIG_WORKSPACE} style="width:{Math.min(100, (st.bytes / BIG_WORKSPACE) * 100)}%"></span></div>
+      {#if st.largest.length}
+        <p class="small">Largest files:</p>
+        <ul class="largest">
+          {#each st.largest as f}<li><button onclick={() => app.open(f.path)}>{relPath(f.path)}</button><span>{formatBytes(f.size)}</span></li>{/each}
+        </ul>
+      {/if}
+      <p class="small">
+        <Icon name="shield" size={12} />
+        {st.persisted
+          ? 'Protected: the browser won’t clear these files to free up disk space.'
+          : 'Not yet protected from automatic clean-up when the disk is full. Installing pycode as an app usually turns this on.'}
+      </p>
+    {/if}
+    <input type="file" accept=".zip,application/zip" hidden bind:this={restoreInput} onchange={() => {
+      const f = restoreInput.files?.[0];
+      restoreInput.value = '';
+      if (f) app.dialog = { kind: 'restore', file: f };
+    }} />
   </section>
 
   <section>
@@ -156,5 +195,78 @@
   }
   a {
     color: var(--accent);
+  }
+  .btns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .btns .btn {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .small {
+    font-size: 12px;
+    display: flex;
+    gap: 5px;
+    align-items: flex-start;
+  }
+  .usage {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 3px 10px;
+    font-size: 12.5px;
+    margin: 6px 0 8px;
+  }
+  .usage dt {
+    color: var(--text-dim);
+  }
+  .usage dd {
+    margin: 0;
+  }
+  .meter {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--input-bg);
+    overflow: hidden;
+    margin-bottom: 8px;
+  }
+  .meter span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+  }
+  .meter span.warn {
+    background: #e5b450;
+  }
+  .largest {
+    list-style: none;
+    margin: 0 0 8px;
+    padding: 0;
+    font-size: 12px;
+  }
+  .largest li {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 0;
+  }
+  .largest button {
+    background: none;
+    border: none;
+    color: var(--accent);
+    font: inherit;
+    padding: 0;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+  }
+  .largest span {
+    color: var(--text-dim);
+    white-space: nowrap;
   }
 </style>

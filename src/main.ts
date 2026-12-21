@@ -18,16 +18,53 @@ app.start();
 // Hosted build: the service worker makes pycode work offline and enables
 // clean Ctrl+C / input() (it marks the page cross-origin isolated).
 if (import.meta.env.MODE !== 'single' && 'serviceWorker' in navigator && location.protocol.startsWith('http') && !import.meta.env.DEV) {
-  navigator.serviceWorker.register('./sw.js').then(() => {
-    // First visit: reload once so the page is served by the service worker.
-    if (!crossOriginIsolated && !sessionStorage.getItem('pycode:coi-reload')) {
-      navigator.serviceWorker.ready.then(() => {
-        sessionStorage.setItem('pycode:coi-reload', '1');
-        location.reload();
+  let switching = false;
+  navigator.serviceWorker.addEventListener('controllerchange', async () => {
+    if (!switching) return;
+    await app.flushAll();
+    location.reload();
+  });
+  navigator.serviceWorker
+    .register('./sw.js')
+    .then((reg) => {
+      // First visit: reload once so the page is served by the service worker.
+      if (!crossOriginIsolated && !sessionStorage.getItem('pycode:coi-reload')) {
+        navigator.serviceWorker.ready.then(() => {
+          sessionStorage.setItem('pycode:coi-reload', '1');
+          location.reload();
+        });
+      }
+      // A new version is downloaded in the background; offer it instead of switching mid-lesson.
+      const offer = () => {
+        if (reg.waiting && navigator.serviceWorker.controller) {
+          app.updateReady = () => {
+            switching = true;
+            reg.waiting?.postMessage('skip-waiting');
+          };
+        }
+      };
+      offer();
+      reg.addEventListener('updatefound', () => {
+        reg.installing?.addEventListener('statechange', offer);
       });
-    }
-  }).catch(() => {});
+      const check = () => reg.update().catch(() => {});
+      setInterval(check, 60 * 60_000);
+      document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && check());
+    })
+    .catch(() => {});
 }
+
+// Save unsaved work if the tab is hidden or closed, and warn before closing with unsaved changes.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') app.flushAll();
+});
+window.addEventListener('pagehide', () => app.flushAll());
+window.addEventListener('beforeunload', (e) => {
+  if (app.tabs.some((t) => t.dirty)) {
+    app.flushAll();
+    e.preventDefault();
+  }
+});
 
 // Used by the automated tests and handy in the browser console.
 (window as any).pycode = { app, python, terminal };

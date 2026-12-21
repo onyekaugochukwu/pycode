@@ -112,6 +112,10 @@
       {/if}
     {/if}
   </div>
+  <div class="foot">
+    <button onclick={() => app.backup()} title="Download all your files as one .zip"><Icon name="archive" size={14} /> Back up</button>
+    <button onclick={() => (app.dialog = { kind: 'bin' })} title="Files you deleted (kept 30 days)"><Icon name="trash" size={14} /> Recycle bin</button>
+  </div>
   <p class="tip">Right-click for more actions. Drop files here to upload them.</p>
 </div>
 
@@ -133,8 +137,9 @@
     {#if m.path !== ROOT}
       <hr />
       {#if !m.dir}<button role="menuitem" onclick={() => act(() => app.download(m.path))}><Icon name="download" size={14} /> Download</button>{/if}
+      {#if !m.dir}<button role="menuitem" onclick={() => act(() => (app.dialog = { kind: 'history', path: m.path }))}><Icon name="history" size={14} /> File history…</button>{/if}
       <button role="menuitem" onclick={() => act(() => app.rename(m.path))}><Icon name="type" size={14} /> Rename…</button>
-      <button role="menuitem" class="danger" onclick={() => act(() => app.remove(m.path))}><Icon name="trash" size={14} /> Delete</button>
+      <button role="menuitem" class="danger" onclick={() => act(() => app.remove(m.path))}><Icon name="trash" size={14} /> Move to recycle bin</button>
     {/if}
   </div>
 {/if}
@@ -254,9 +259,33 @@
   .tip {
     font-size: 11.5px;
     color: var(--text-faint);
-    padding: 8px 14px 10px;
+    padding: 0 14px 10px;
     margin: 0;
+  }
+  .foot {
+    display: flex;
+    gap: 4px;
+    padding: 6px 8px;
     border-top: 1px solid var(--border);
+  }
+  .foot button {
+    flex: 1;
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    justify-content: center;
+    background: none;
+    border: 1px solid transparent;
+    color: var(--text-dim);
+    font: inherit;
+    font-size: 12.5px;
+    padding: 5px 6px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .foot button:hover {
+    color: var(--text);
+    background: var(--row-hover);
   }
   .menu {
     position: fixed;

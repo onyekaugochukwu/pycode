@@ -8,6 +8,7 @@ import './worker-env';
 import { loadPyodide, type PyodideAPI } from 'pyodide';
 import createPyodideModule from 'pyodide/pyodide.asm.mjs';
 import kernelSource from './kernel.py?raw';
+import { createStorage } from './storage';
 
 type Msg = { type: 'call'; id: number; method: string; args: any[] } | { type: 'asset-reply'; id: number; bytes?: Uint8Array; error?: string } | { type: 'input-reply'; id: number; text: string | null };
 
@@ -102,6 +103,7 @@ let py: PyodideAPI;
 let kernel: any;
 let ready: Promise<void>;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
+let store: ReturnType<typeof createStorage>;
 
 function syncFs(): Promise<void> {
   return new Promise((resolve) => py.FS.syncfs(false, () => resolve()));
@@ -143,6 +145,12 @@ async function init(opts: { lock: unknown; bundled?: string[]; interrupt?: Share
   FS.mount((FS as any).filesystems.IDBFS, {}, '/workspace');
   await new Promise<void>((resolve, reject) => FS.syncfs(true, (err: unknown) => (err ? reject(err) : resolve())));
   FS.chdir('/workspace');
+  store = createStorage(FS);
+  try {
+    store.purge();
+  } catch {
+    /* never block startup */
+  }
 
   const mod = py.runPython(`
 import sys, types
@@ -222,9 +230,16 @@ const handlers: Record<string, (...args: any[]) => any> = {
   read(path: string, binary = false) {
     return binary ? py.FS.readFile(path) : py.FS.readFile(path, { encoding: 'utf8' });
   },
-  async write(path: string, data: string | Uint8Array) {
+  async write(path: string, data: string | Uint8Array, opts?: { history?: boolean; force?: boolean }) {
     const dir = path.slice(0, path.lastIndexOf('/'));
     if (dir) py.FS.mkdirTree(dir);
+    if (opts?.history) {
+      try {
+        store.snapshot(path, data, opts.force);
+      } catch (e) {
+        console.warn('pycode: snapshot failed', e);
+      }
+    }
     py.FS.writeFile(path, data);
     await syncFs();
   },
@@ -234,7 +249,46 @@ const handlers: Record<string, (...args: any[]) => any> = {
   },
   async rename(from: string, to: string) {
     py.FS.rename(from, to);
+    try {
+      store.renameHistory(from, to);
+    } catch {
+      /* history is best effort */
+    }
     await syncFs();
+  },
+
+  /* ---- history, recycle bin, usage, backups ---- */
+  history: (path: string) => store.history(path),
+  historyRead: (path: string, time: number) => store.historyRead(path, time),
+  async trash(path: string) {
+    const id = store.trash(path);
+    await syncFs();
+    return id;
+  },
+  trashList: () => store.trashList(),
+  async trashRestore(id: string) {
+    const to = store.trashRestore(id);
+    await syncFs();
+    return to;
+  },
+  async trashDelete(id?: string) {
+    store.trashDelete(id);
+    await syncFs();
+  },
+  usage: () => store.usage(),
+  backup() {
+    return kernel.backup_zip().toJs();
+  },
+  async restore(bytes: Uint8Array, replace: boolean) {
+    if (replace) {
+      for (const n of py.FS.readdir('/workspace')) {
+        if (n === '.' || n === '..' || n === '.pycode') continue;
+        store.trash(`/workspace/${n}`);
+      }
+    }
+    const n = kernel.restore_zip(bytes);
+    await syncFs();
+    return n;
   },
   async remove(path: string) {
     const FS = py.FS;

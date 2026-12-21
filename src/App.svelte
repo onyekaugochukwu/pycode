@@ -8,6 +8,8 @@
   import FileViews from './components/FileViews.svelte';
   import TerminalPanel from './components/TerminalPanel.svelte';
   import Panels from './components/Panels.svelte';
+  import Banner from './components/Banner.svelte';
+  import Dialogs from './components/Dialogs.svelte';
   import { app, baseName, closeListeners, renameListeners } from './state.svelte';
   import { disposeModel, renameModel } from './editor/models';
   import { python } from './python/client';
@@ -107,6 +109,7 @@
 
     <main class="main">
       <div class="work">
+        <Banner />
         <div class="tabbar" role="tablist">
           {#each app.tabs as t (t.path)}
             <div class="tab" class:on={t.path === app.active} role="tab" aria-selected={t.path === app.active} onauxclick={(e) => e.button === 1 && app.close(t.path)} title={t.path}>
@@ -192,9 +195,15 @@
   </div>
 {/if}
 
+<Dialogs />
+
 <div class="toasts" aria-live="polite">
   {#each app.toasts as t (t.id)}
-    <div class="toast {t.kind}"><span>{t.text}</span><button onclick={() => app.dismiss(t.id)} aria-label="Dismiss"><Icon name="x" size={12} /></button></div>
+    <div class="toast {t.kind}">
+      <span>{t.text}</span>
+      {#if t.action}<button class="taction" onclick={() => { t.action?.run(); app.dismiss(t.id); }}>{t.action.label}</button>{/if}
+      <button onclick={() => app.dismiss(t.id)} aria-label="Dismiss"><Icon name="x" size={12} /></button>
+    </div>
   {/each}
 </div>
 
@@ -562,6 +571,12 @@
   }
   .toast span {
     flex: 1;
+  }
+  .toast .taction {
+    color: var(--accent);
+    font: inherit;
+    font-weight: 600;
+    padding: 0 4px;
   }
   .toast button {
     background: none;

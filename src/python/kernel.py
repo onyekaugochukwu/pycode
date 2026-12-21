@@ -608,6 +608,57 @@ def variables(nb):
     return json.dumps(out)
 
 
+# ---------------------------------------------------------------- backups
+
+def backup_zip():
+    """The whole workspace as a .zip (without pycode's hidden history/bin folder)."""
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        z.comment = b"pycode backup"
+        for folder, dirs, files in os.walk("/workspace"):
+            dirs[:] = sorted(d for d in dirs if not (folder == "/workspace" and d == ".pycode"))
+            rel_dir = os.path.relpath(folder, "/workspace")
+            if rel_dir != "." and not files and not dirs:
+                z.writestr(rel_dir + "/", b"")  # keep empty folders
+            for f in sorted(files):
+                full = os.path.join(folder, f)
+                z.write(full, os.path.relpath(full, "/workspace"))
+    return buf.getvalue()
+
+
+def restore_zip(data):
+    """Unpacks a backup into the workspace. Returns the number of files written."""
+    import zipfile
+
+    z = zipfile.ZipFile(io.BytesIO(bytes(data)))
+    names = [n for n in z.namelist() if not n.startswith("__MACOSX/")]
+    # A zip made by "Send to > Compressed folder" has everything under one top folder:
+    # unpack its contents, not the folder itself, if that looks like a pycode backup.
+    tops = {n.split("/", 1)[0] for n in names}
+    strip = ""
+    if z.comment != b"pycode backup" and len(tops) == 1 and all("/" in n for n in names):
+        strip = next(iter(tops)) + "/"
+    count = 0
+    root = os.path.realpath("/workspace")
+    for n in names:
+        rel = n[len(strip):] if strip and n.startswith(strip) else n
+        if not rel or rel.startswith(".pycode/"):
+            continue
+        target = os.path.realpath(os.path.join(root, rel))
+        if not target.startswith(root + os.sep):
+            continue  # ignore paths that point outside the workspace
+        if n.endswith("/"):
+            os.makedirs(target, exist_ok=True)
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with z.open(n) as src, open(target, "wb") as dst:
+            dst.write(src.read())
+        count += 1
+    return count
+
+
 # ---------------------------------------------------------------- IntelliSense (Jedi)
 
 _last = {"completions": []}

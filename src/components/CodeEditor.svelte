@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { monaco, lint, formatPython } from '../editor/setup';
   import { openModel, getEntry, reloadIfClean, revealers } from '../editor/models';
-  import { app, relPath } from '../state.svelte';
+  import { app, relPath, flushers } from '../state.svelte';
   import { terminal } from '../terminal/instance';
   import Icon from './Icon.svelte';
 
@@ -101,7 +101,11 @@
     editor.focus();
   });
 
+  const flush = () => (app.tabs.find((t) => t.path === path)?.dirty ? save() : undefined);
+  flushers.add(flush);
+
   onDestroy(() => {
+    flushers.delete(flush);
     clearTimeout(lintTimer);
     if (saveTimer) {
       clearTimeout(saveTimer);

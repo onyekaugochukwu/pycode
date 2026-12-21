@@ -23,7 +23,33 @@ export interface Toast {
   id: number;
   kind: 'info' | 'success' | 'error';
   text: string;
+  action?: { label: string; run: () => void };
 }
+
+export type Dialog = { kind: 'history'; path: string } | { kind: 'bin' } | { kind: 'restore'; file: File } | null;
+
+export interface StorageInfo {
+  files: number;
+  bytes: number;
+  historyBytes: number;
+  trashBytes: number;
+  largest: { path: string; size: number }[];
+  /** Whole-site usage and quota reported by the browser. */
+  used: number;
+  quota: number;
+  persisted: boolean;
+}
+
+/** Above this, pycode warns that the workspace is getting big (slower start-up). */
+export const BIG_WORKSPACE = 200 * 1024 * 1024;
+/** Suggest a backup when the last one is older than this. */
+export const BACKUP_EVERY_DAYS = 7;
+
+export const formatBytes = (n: number) =>
+  n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
+
+/** Functions that save unsaved editor changes right away (used when the tab is closing). */
+export const flushers = new Set<() => Promise<void> | void>();
 
 export interface Prompt {
   title: string;
@@ -81,6 +107,14 @@ class AppState {
   /** Last notebook that was active, for the Variables panel. */
   notebook = $state<string | null>(null);
   variablesVersion = $state(0);
+  dialog = $state<Dialog>(null);
+  storage = $state<StorageInfo | null>(null);
+  /** Time of the last backup download (ms), or 0. */
+  lastBackup = $state(Number(localStorage.getItem('pycode:last-backup') || 0));
+  /** When pycode was first used in this browser (ms). */
+  firstUse = $state(Number(localStorage.getItem('pycode:first-use') || 0));
+  /** A new version of pycode is waiting: call this to switch to it. */
+  updateReady = $state<null | (() => void)>(null);
 
   private toastId = 0;
 
@@ -106,6 +140,11 @@ class AppState {
       localStorage.setItem('pycode:seeded', '1');
       await this.refresh(ROOT);
     }
+    if (!this.firstUse) {
+      this.firstUse = Date.now();
+      localStorage.setItem('pycode:first-use', String(this.firstUse));
+    }
+    this.protectStorage();
     const ws = load<{ tabs: string[]; active: string | null }>('workspace', { tabs: [], active: null });
     for (const p of ws.tabs) if (await python.call('exists', p)) this.tabs.push({ path: p, kind: kindOf(p), dirty: false });
     this.active = this.tabs.some((t) => t.path === ws.active) ? ws.active : (this.tabs[0]?.path ?? null);
@@ -122,6 +161,7 @@ class AppState {
         // Code may have created or changed files.
         this.refreshAll();
         this.variablesVersion++;
+        this.refreshStorage();
       }
     } else if (e.event === 'status') {
       this.statusText = e.data.text;
@@ -132,7 +172,8 @@ class AppState {
 
   async refresh(dir: string): Promise<FileEntry[]> {
     try {
-      const list: FileEntry[] = await python.call('list', dir);
+      let list: FileEntry[] = await python.call('list', dir);
+      if (dir === ROOT) list = list.filter((f) => f.name !== '.pycode'); // history and recycle bin
       list.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1));
       this.tree[dir] = list;
       return list;
@@ -191,8 +232,9 @@ class AppState {
     if (t && t.dirty !== dirty) t.dirty = dirty;
   }
 
+  /** Saves a file from an editor. The previous content is kept in the file's history. */
   async writeFile(path: string, content: string | Uint8Array) {
-    await python.call('write', path, content);
+    await python.call('write', path, content, { history: true });
     this.setDirty(path, false);
     await this.refresh(dirName(path));
   }
@@ -239,14 +281,105 @@ class AppState {
     this.persistTabs();
   }
 
+  /** Moves a file or folder to the recycle bin (with Undo). */
   async remove(path: string) {
-    if (!window.confirm(`Delete ${relPath(path)}? This can't be undone.`)) return;
     for (const t of [...this.tabs]) if (t.path === path || t.path.startsWith(path + '/')) {
       t.dirty = false;
       this.close(t.path);
     }
-    await python.call('remove', path);
+    const id: string = await python.call('trash', path);
     await this.refresh(dirName(path));
+    this.toast('info', `Moved ${baseName(path)} to the recycle bin.`, {
+      label: 'Undo',
+      run: () => this.restoreFromBin(id),
+    });
+  }
+
+  /** Puts back an earlier version of a file (the current one is kept in its history). */
+  async restoreVersion(path: string, time: number) {
+    const text: string = await python.call('historyRead', path, time);
+    const wasOpen = this.tabs.some((t) => t.path === path);
+    if (wasOpen) {
+      const t = this.tabs.find((x) => x.path === path)!;
+      t.dirty = false;
+      this.close(path);
+    }
+    await python.call('write', path, text, { history: true, force: true });
+    await this.refresh(dirName(path));
+    if (wasOpen) this.open(path);
+    this.toast('success', `Restored the version of ${baseName(path)} from ${new Date(time).toLocaleString()}.`);
+  }
+
+  async restoreFromBin(id: string) {
+    const to: string = await python.call('trashRestore', id);
+    await this.refreshAll();
+    this.expandTo(to);
+    this.toast('success', `Restored ${relPath(to)}.`);
+    return to;
+  }
+
+  /* ---------------- backups and storage ---------------- */
+
+  async backup() {
+    const bytes: Uint8Array = await python.call('backup');
+    const d = new Date();
+    const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/zip' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `pycode-backup-${stamp}.zip`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    this.lastBackup = Date.now();
+    localStorage.setItem('pycode:last-backup', String(this.lastBackup));
+    this.toast('success', `Backup downloaded (${formatBytes(bytes.length)}). Keep it somewhere safe, like Google Drive or email.`);
+  }
+
+  async restore(file: File, replace: boolean) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    // Close open files first (their content may change), then reopen the ones that still exist.
+    const open = this.tabs.map((t) => t.path);
+    const active = this.active;
+    for (const t of [...this.tabs]) {
+      t.dirty = false;
+      this.close(t.path);
+    }
+    const n: number = await python.call('restore', bytes, replace);
+    this.tree = {};
+    await this.refresh(ROOT);
+    await this.refreshAll();
+    for (const p of open) if (await python.call('exists', p)) this.open(p);
+    if (active && this.tabs.some((t) => t.path === active)) this.active = active;
+    this.persistTabs();
+    this.toast('success', `Restored ${n} file${n === 1 ? '' : 's'} from ${file.name}.${replace ? ' Your previous files are in the recycle bin.' : ''}`);
+    this.refreshStorage();
+  }
+
+  /** Asks the browser not to clear pycode's files when the disk is nearly full. */
+  async protectStorage() {
+    try {
+      if (navigator.storage?.persist && !(await navigator.storage.persisted())) await navigator.storage.persist();
+    } catch {
+      /* not supported */
+    }
+    this.refreshStorage();
+  }
+
+  async refreshStorage() {
+    try {
+      const u = await python.call('usage');
+      const est = (await navigator.storage?.estimate?.()) ?? {};
+      const persisted = (await navigator.storage?.persisted?.()) ?? false;
+      this.storage = { ...u, used: est.usage ?? 0, quota: est.quota ?? 0, persisted };
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** Saves every unsaved editor right away, then flushes files to storage. */
+  async flushAll() {
+    await Promise.all([...flushers].map((f) => f()));
+    await python.call('sync').catch(() => {});
   }
 
   async upload(files: File[], dir = ROOT) {
@@ -272,11 +405,11 @@ class AppState {
     save('settings', this.settings);
   }
 
-  toast(kind: Toast['kind'], text: string) {
+  toast(kind: Toast['kind'], text: string, action?: Toast['action']) {
     const id = ++this.toastId;
-    this.toasts.push({ id, kind, text });
+    this.toasts.push({ id, kind, text, action });
     if (this.toasts.length > 3) this.toasts.splice(0, this.toasts.length - 3);
-    setTimeout(() => this.dismiss(id), kind === 'error' ? 8000 : 4500);
+    setTimeout(() => this.dismiss(id), action ? 9000 : kind === 'error' ? 8000 : 4500);
   }
 
   dismiss(id: number) {
