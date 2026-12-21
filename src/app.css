@@ -231,3 +231,22 @@ html.present .pane,
 html.present .bar {
   zoom: 1.3;
 }
+
+/* Debugger: breakpoints and the paused line in Monaco editors */
+.pc-breakpoint {
+  background: #e5484d;
+  border-radius: 50%;
+  width: 10px !important;
+  height: 10px !important;
+  margin: 5px 0 0 6px;
+}
+.pc-debug-line {
+  background: rgba(229, 180, 80, 0.22);
+  outline: 1px solid rgba(229, 180, 80, 0.5);
+}
+.pc-debug-arrow::before {
+  content: '▶';
+  color: #e5b450;
+  font-size: 12px;
+  margin-left: 4px;
+}

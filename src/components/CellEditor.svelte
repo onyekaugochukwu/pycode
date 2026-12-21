@@ -9,6 +9,7 @@
     onRun,
     onFocus,
     onEscape,
+    debugLine = null,
     autofocus = false,
   }: {
     model: monaco.editor.ITextModel;
@@ -17,6 +18,8 @@
     onFocus?: () => void;
     /** Esc: leave the editor (Jupyter's command mode). */
     onEscape?: () => void;
+    /** Line where the debugger is paused in this cell, if any. */
+    debugLine?: number | null;
     autofocus?: boolean;
   } = $props();
 
@@ -74,6 +77,14 @@
   $effect(() => {
     const size = app.fontSize;
     editor?.updateOptions({ fontSize: size });
+  });
+
+  let decorations: monaco.editor.IEditorDecorationsCollection | undefined;
+  $effect(() => {
+    const line = debugLine;
+    if (!editor) return;
+    decorations ??= editor.createDecorationsCollection();
+    decorations.set(line ? [{ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className: 'pc-debug-line' } }] : []);
   });
 
   onDestroy(() => {

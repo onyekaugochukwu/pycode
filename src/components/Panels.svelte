@@ -2,9 +2,10 @@
   import { python } from '../python/client';
   import { app, baseName, relPath } from '../state.svelte';
   import { revealers } from '../editor/models';
-  import { figureListeners } from '../terminal/shell';
+  import { figureListeners } from '../terminal/shell.svelte';
   import Icon from './Icon.svelte';
   import Chart from './Chart.svelte';
+  import DebugView from './DebugView.svelte';
 
   let { panel }: { panel: 'variables' | 'problems' | 'plots' } = $props();
 
@@ -40,7 +41,9 @@
   });
 </script>
 
-{#if panel === 'variables'}
+{#if panel === 'variables' && app.debugging}
+  <div class="pane"><DebugView /></div>
+{:else if panel === 'variables'}
   <div class="pane">
     {#if !app.notebook}
       <p class="empty">Run a notebook cell to see its variables here.</p>

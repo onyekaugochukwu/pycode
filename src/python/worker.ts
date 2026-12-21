@@ -68,6 +68,28 @@ function write(name: 'stdout' | 'stderr', text: string) {
   post({ type: 'event', event: kind, data: { target, ...JSON.parse(json) } });
 };
 
+/* ---------------- debugger pauses (same channel as input()) ---------------- */
+
+(self as any).pycodeDebugPause = (state: string) => {
+  flushStreams();
+  return new Promise<string | null>((resolve) => {
+    const id = nextId++;
+    inputWaits.set(id, resolve);
+    post({ type: 'event', event: 'debug', data: { target, id, state } });
+  });
+};
+
+(self as any).pycodeDebugPauseSync = (state: string) => {
+  flushStreams();
+  if (!stdinShared) throw new Error('The debugger needs Chrome or Edge, or the installed pycode app, in this browser.');
+  Atomics.store(stdinShared, 0, 0);
+  post({ type: 'event', event: 'debug', data: { target, id: -1, state } });
+  Atomics.wait(stdinShared, 0, 0);
+  if (Atomics.load(stdinShared, 0) === 2) return 'stop';
+  const len = Atomics.load(stdinShared, 1);
+  return decoder.decode(new Uint8Array(stdinShared.buffer, 8, len).slice());
+};
+
 /* ---------------- input() ---------------- */
 
 const inputWaits = new Map<number, (text: string | null) => void>();
@@ -346,6 +368,19 @@ const handlers: Record<string, (...args: any[]) => any> = {
       const code = py.FS.readFile(path, { encoding: 'utf8' }) as string;
       await loadImports(workspaceImports(code, path.slice(0, path.lastIndexOf('/')) || '/workspace'));
       return await call('run_script', path, argv);
+    });
+  },
+  async debugScript(path: string, argv: string[], breakpoints: Record<string, number[]>, t = 'term') {
+    return withTarget(t, async () => {
+      const code = py.FS.readFile(path, { encoding: 'utf8' }) as string;
+      await loadImports(workspaceImports(code, path.slice(0, path.lastIndexOf('/')) || '/workspace'));
+      return await call('debug_script', path, argv, JSON.stringify(breakpoints));
+    });
+  },
+  async debugCell(nb: string, code: string, breakpoints: number[], t: string) {
+    return withTarget(t, async () => {
+      await loadImports(code);
+      return await call('debug_cell', nb, code, JSON.stringify(breakpoints));
     });
   },
   async runCode(code: string, argv: string[], t = 'term') {

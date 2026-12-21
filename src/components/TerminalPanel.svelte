@@ -3,7 +3,7 @@
   import { Terminal } from '@xterm/xterm';
   import { FitAddon } from '@xterm/addon-fit';
   import '@xterm/xterm/css/xterm.css';
-  import { Shell } from '../terminal/shell';
+  import { Shell } from '../terminal/shell.svelte';
   import { terminal } from '../terminal/instance';
   import { app } from '../state.svelte';
 

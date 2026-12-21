@@ -13,6 +13,8 @@
   import Search from './components/Search.svelte';
   import Outline from './components/Outline.svelte';
   import QuickOpen from './components/QuickOpen.svelte';
+  import DebugBar from './components/DebugBar.svelte';
+  import DebugView from './components/DebugView.svelte';
   import { tick } from 'svelte';
 
   let searchPanel = $state<Search>();
@@ -143,6 +145,7 @@
       <button class="rail-btn" class:on={app.sideOpen && app.side === 'explorer'} onclick={() => showSide('explorer')} title="Explorer (Ctrl+Shift+E)"><Icon name="files" size={21} /></button>
       <button class="rail-btn" class:on={app.sideOpen && app.side === 'search'} onclick={() => { showSide('search'); tick().then(() => searchPanel?.focus()); }} title="Search in all files (Ctrl+Shift+F)"><Icon name="search" size={20} /></button>
       <button class="rail-btn" class:on={app.sideOpen && app.side === 'outline'} onclick={() => showSide('outline')} title="Outline of the current file"><Icon name="outline" size={20} /></button>
+      {#if app.debugging}<button class="rail-btn" class:on={app.sideOpen && app.side === 'debug'} onclick={() => showSide('debug')} title="Debugger: variables and call stack"><Icon name="bug" size={20} /></button>{/if}
       <button class="rail-btn" class:on={app.panelOpen && app.panel === 'terminal'} onclick={() => { app.panelOpen = !(app.panelOpen && app.panel === 'terminal'); app.panel = 'terminal'; }} title="Terminal (Ctrl+`)"><Icon name="terminal" size={20} /></button>
       <span class="grow"></span>
       {#if installPrompt}
@@ -155,7 +158,7 @@
 
     {#if app.sideOpen}
       <aside class="side" style="width:{sideWidth}px">
-        {#if app.side === 'explorer'}<Explorer />{:else if app.side === 'search'}<Search bind:this={searchPanel} />{:else if app.side === 'outline'}<Outline />{:else}<Help />{/if}
+        {#if app.side === 'explorer'}<Explorer />{:else if app.side === 'search'}<Search bind:this={searchPanel} />{:else if app.side === 'outline'}<Outline />{:else if app.side === 'debug'}<div class="sidecol"><div class="sidehead">Debugger</div><DebugView narrow /></div>{:else}<Help />{/if}
       </aside>
       <div class="vsplit" onpointerdown={(e) => drag(e, 'side')} role="separator" aria-orientation="vertical" aria-label="Resize"></div>
     {/if}
@@ -177,6 +180,7 @@
           {/each}
         </div>
         <div class="content" class:has-split={!!app.split}>
+          <DebugBar />
           <div class="primary">
           {#each app.tabs as t (t.path)}
             <div class="view" class:hidden={t.path !== app.active}>
@@ -347,6 +351,19 @@
   }
   .grow {
     flex: 1;
+  }
+  .sidecol {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+  .sidehead {
+    padding: 10px 14px 2px;
+    font-size: 11.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #e5b450;
+    font-weight: 700;
   }
   .side {
     flex: none;

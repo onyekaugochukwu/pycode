@@ -5,8 +5,14 @@ Python for data science in the browser, with an editor that feels like VS Code. 
 - **Scripts:** a Monaco editor (the editor inside VS Code) with IntelliSense from Jedi (completions, hover help, signatures, go to definition), and linting and formatting from Ruff. Press **F5** to run the file in the terminal; `input()` works.
 - **Notebooks:** `.ipynb` files with code and Markdown cells, tables, charts and rich output, a Variables panel, and inline `input()`. Files are standard Jupyter format, so they open in Jupyter, VS Code and Colab.
 - **Terminal:** `python file.py args`, `python` (REPL), `python -m`, `pip install`, `pip list`, `pytest`, `ls`, `cd`, `cat`, `head`, `tail`, `grep`, `wc`, `mkdir`, `rm`, `cp`, `mv`, `echo`, pipes (`|`), `&&` and `>` / `>>` redirection. Type `help` in the terminal for the full list.
-- **Packages:** numpy, pandas, Polars, DuckDB, pyarrow, matplotlib, seaborn, scipy, scikit-learn, statsmodels, openpyxl and pytest are bundled and work offline. Other pure-Python packages can be added with `pip install` while online.
+- **Packages:** numpy, pandas, Polars, DuckDB, pyarrow, matplotlib, seaborn, Plotly, Altair, scipy, scikit-learn, statsmodels, openpyxl and pytest are bundled and work offline. Other pure-Python packages can be added with `pip install` while online.
 - **Files** are kept in the browser (IndexedDB) on the student's computer. Students can upload files (or drag and drop them) and download them from the Explorer.
+- **Protecting work:** every file keeps up to 20 earlier versions (File history, with a diff view), deleted files go to a recycle bin for 30 days, and **Back up** downloads everything as one .zip that can be restored later or on another computer. pycode reminds students to back up, warns in private/Incognito windows, and asks the browser not to clear its storage.
+- **Folders on the computer** (Chrome/Edge): *Open folder…* works directly on a real folder; every change is saved there.
+- **Teaching:** plain-English hints under common errors, exercise cells with a **Check** button (hidden `assert` checks you write with *Teacher tools* on), `%%sql` cells on DuckDB, `%pip`/`%time`/`%timeit`, and presentation mode (Ctrl+Alt+P) for projecting.
+- **Data:** a table viewer (sort, search, column summaries) for CSV, Parquet, Excel and DataFrames from the Variables panel; interactive Plotly and Altair charts.
+- **Editor:** Ctrl+P quick open, Ctrl+Shift+F search, Outline, split editor, Markdown preview, F2 rename, Ruff quick fixes (Ctrl+.), Jupyter keyboard shortcuts in notebooks, export to HTML/.py.
+- **Debugger:** breakpoints (F9), step over/into/out (F10/F11/Shift+F11), variables and call stack, for scripts (**Debug** button or `debug file.py`) and notebook cells (the bug icon by a cell).
 
 Python runs on [Pyodide](https://pyodide.org) (CPython compiled to WebAssembly), in a background worker so the page stays responsive.
 

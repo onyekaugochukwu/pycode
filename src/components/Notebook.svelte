@@ -184,7 +184,7 @@
 
   let queue: Promise<unknown> = Promise.resolve();
 
-  function runCell(cell: Cell): Promise<boolean> {
+  function runCell(cell: Cell, debug = false): Promise<boolean> {
     if (cell.type !== 'code') {
       cell.editing = false;
       return Promise.resolve(true);
@@ -197,7 +197,9 @@
       cell.duration = null;
       const started = performance.now();
       try {
-        const ok: boolean = await python.call('runCell', path, cell.model.getValue(), targetOf(cell.id));
+        const ok: boolean = debug
+          ? await python.call('debugCell', path, cell.model.getValue(), [], targetOf(cell.id))
+          : await python.call('runCell', path, cell.model.getValue(), targetOf(cell.id));
         cell.count = ++counter;
         return ok;
       } catch (e: any) {
@@ -582,6 +584,7 @@ table{border-collapse:collapse;font-size:13px}th,td{border:1px solid #e3e7ee;pad
               {#if cell.running}<span class="spin"></span>{:else}<Icon name="play" size={12} />{/if}
             </button>
             <span class="count">[{cell.running ? '*' : cell.queued ? '…' : (cell.count ?? ' ')}]</span>
+            {#if !cell.running && !/^\s*%%/.test(cell.model.getValue())}<button class="dbg" onclick={() => runCell(cell, true)} disabled={app.status !== 'ready' || app.busy} title="Debug: run this cell line by line"><Icon name="bug" size={11} /></button>{/if}
             {#if cell.duration != null && !cell.running}<span class="time" title="How long this cell took to run">{fmtTime(cell.duration)}</span>{/if}
             {#if cell.outputs.length}<button class="otoggle" onclick={() => toggleOutputs(cell)} title={outputsHidden(cell) ? 'Show output (O)' : 'Hide output (O)'}>{outputsHidden(cell) ? '▸' : '▾'} out</button>{/if}
           {/if}
@@ -610,6 +613,7 @@ table{border-collapse:collapse;font-size:13px}th,td{border:1px solid #e3e7ee;pad
                 app.notebook = path;
               }}
               onEscape={() => enterCommandMode(cell)}
+              debugLine={app.debug && app.debug.target === targetOf(cell.id) ? app.debug.line : null}
             />
           {/if}
           {#if ex && cell.checkResult}
@@ -706,6 +710,23 @@ table{border-collapse:collapse;font-size:13px}th,td{border:1px solid #e3e7ee;pad
     color: var(--text-faint);
     text-align: right;
     margin-top: 2px;
+  }
+  .dbg {
+    display: block;
+    margin: 3px 0 0 auto;
+    background: none;
+    border: none;
+    color: var(--text-faint);
+    cursor: pointer;
+    padding: 1px 2px;
+    opacity: 0;
+  }
+  .cell:hover .dbg,
+  .cell.focused .dbg {
+    opacity: 1;
+  }
+  .dbg:hover:not(:disabled) {
+    color: #e5b450;
   }
   .otoggle {
     display: block;

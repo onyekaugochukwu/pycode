@@ -1196,3 +1196,218 @@ def search(query, case=False, regex=False, roots=(WORKSPACE,)):
                 if len(results) >= 2000:
                     return json.dumps({"results": results, "truncated": True})
     return json.dumps({"results": results, "truncated": False})
+
+
+# ---------------------------------------------------------------- debugger
+# Step-through debugging with Python's own bdb. When the code pauses, the trace
+# function waits for a command from the page (the same way input() waits).
+
+import bdb as _bdb
+import reprlib as _reprlib
+
+_repr = _reprlib.Repr()
+_repr.maxstring = 80
+_repr.maxother = 80
+_repr.maxlist = _repr.maxtuple = _repr.maxdict = _repr.maxset = 8
+
+
+def _debug_wait(state):
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if can_run_sync():
+        cmd = run_sync(js.pycodeDebugPause(state))
+    else:
+        cmd = js.pycodeDebugPauseSync(state)
+    return str(cmd) if cmd is not None and cmd is not js.undefined else "stop"
+
+
+def _is_user_file(filename):
+    return filename.startswith((WORKSPACE + "/", "/local/", "<cell")) or filename == "<string>"
+
+
+def _frame_vars(frame):
+    module_level = frame.f_locals is frame.f_globals
+    out = []
+    for name, v in frame.f_locals.items():
+        if name.startswith("__") or name in ("display", "_pycode_pip", "_pycode_timeit"):
+            continue
+        if module_level and (inspect.ismodule(v) or inspect.isfunction(v) or inspect.isclass(v) or inspect.isbuiltin(v)):
+            continue
+        try:
+            value = _repr.repr(v)
+        except Exception:  # noqa: BLE001
+            value = "<can't show>"
+        t = type(v)
+        size = ""
+        try:
+            if hasattr(v, "shape"):
+                size = " × ".join(str(x) for x in v.shape)
+            elif isinstance(v, (list, tuple, dict, set, str)):
+                size = str(len(v))
+        except Exception:  # noqa: BLE001
+            pass
+        out.append({"name": name, "type": t.__name__, "size": size, "value": value})
+    return out
+
+
+class _Debugger(_bdb.Bdb):
+    def __init__(self, run_to_breakpoint):
+        super().__init__()
+        self.run_to_breakpoint = run_to_breakpoint
+        self.started = False
+        self.stopped = False
+
+    def stop_here(self, frame):
+        # Never stop inside libraries (pandas, the standard library…), only in the student's code.
+        if not _is_user_file(frame.f_code.co_filename):
+            return False
+        return super().stop_here(frame)
+
+    def user_call(self, frame, argument_list):
+        pass  # the first line of the function is reported by user_line
+
+    def user_return(self, frame, return_value):
+        pass
+
+    def user_exception(self, frame, exc_info):
+        pass
+
+    def user_line(self, frame):
+        if not _is_user_file(frame.f_code.co_filename):
+            return
+        if not self.started:
+            self.started = True
+            if self.run_to_breakpoint and not self.break_here(frame):
+                self.set_continue()
+                return
+        stack = []
+        f = frame
+        while f is not None:
+            if _is_user_file(f.f_code.co_filename):
+                name = f.f_code.co_name
+                stack.append({"name": "(top level)" if name == "<module>" else name + "()", "file": f.f_code.co_filename, "line": f.f_lineno})
+            f = f.f_back
+        state = {
+            "file": frame.f_code.co_filename,
+            "line": frame.f_lineno,
+            "stack": stack,
+            "locals": _frame_vars(frame),
+            "globals": [] if frame.f_locals is frame.f_globals else _frame_vars(type("F", (), {"f_locals": frame.f_globals, "f_globals": frame.f_globals})()),
+        }
+        cmd = _debug_wait(json.dumps(state, default=str))
+        if cmd == "continue":
+            self.set_continue()
+        elif cmd == "over":
+            self.set_next(frame)
+        elif cmd == "into":
+            self.set_step()
+        elif cmd == "out":
+            self.set_return(frame)
+        else:
+            self.stopped = True
+            self.set_quit()
+
+
+def _clear_breakpoints():
+    # bdb keeps breakpoints in a class-wide registry; start every session clean.
+    try:
+        _bdb.Breakpoint.clearBreakpoints()
+    except AttributeError:
+        _bdb.Breakpoint.bplist = {}
+        _bdb.Breakpoint.bpbynumber = [None]
+        _bdb.Breakpoint.next = 1
+
+
+def _make_debugger(breakpoints_json):
+    breakpoints = json.loads(breakpoints_json or "{}")
+    _clear_breakpoints()
+    dbg = _Debugger(run_to_breakpoint=any(breakpoints.values()))
+    for filename, lines in breakpoints.items():
+        for line in lines:
+            dbg.set_break(filename, int(line))
+    return dbg
+
+
+async def debug_script(path, argv, breakpoints_json):
+    """Like run_script, but under the debugger. Without breakpoints it pauses on the first line."""
+    path = os.path.abspath(path)
+    with open(path, encoding="utf-8") as f:
+        code = f.read()
+    _register_source(path, code)
+    ns = {"__name__": "__main__", "__file__": path, "__builtins__": builtins}
+    old_argv, old_path = sys.argv, list(sys.path)
+    sys.argv = [path, *argv]
+    sys.path.insert(0, os.path.dirname(path))
+    _forget_workspace_modules()
+    try:
+        code_obj = compile(code, path, "exec")
+        dbg = _make_debugger(breakpoints_json)
+        dbg.run(code_obj, ns)  # bdb swallows its own "quit" signal
+        if dbg.stopped:
+            print("\nDebugging stopped.")
+        return 0
+    except _bdb.BdbQuit:
+        print("\nDebugging stopped.")
+        return 0
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else 0
+    except BaseException as e:  # noqa: BLE001
+        _report(e)
+        return 1
+    finally:
+        sys.settrace(None)
+        sys.argv, sys.path[:] = old_argv, old_path
+        _show_figures()
+        sys.stdout.flush()
+        sys.stderr.flush()
+
+
+async def debug_cell(nb, code, breakpoints_json):
+    """Runs a notebook cell under the debugger, pausing on its first line (or at breakpoints)."""
+    ns = _namespaces.setdefault(nb, _new_namespace(nb))
+    _cell_counter[0] += 1
+    filename = f"<cell {_cell_counter[0]}>"
+    _register_source(filename, code)
+    nb_dir = os.path.dirname(nb) or WORKSPACE
+    old_cwd = os.getcwd()
+    _in_cell[0] = True
+    try:
+        if os.path.isdir(nb_dir):
+            os.chdir(nb_dir)
+        bps = json.loads(breakpoints_json or "[]")
+        tree = ast.parse(code, filename=filename, mode="exec")
+        # Keep the last line under the debugger too: store its value, then display it.
+        has_last = bool(tree.body) and isinstance(tree.body[-1], ast.Expr)
+        if has_last:
+            last = tree.body[-1]
+            tree.body[-1] = ast.copy_location(ast.Assign(targets=[ast.Name("__pycode_last__", ast.Store())], value=last.value), last)
+            ast.fix_missing_locations(tree)
+        _clear_breakpoints()
+        dbg = _Debugger(run_to_breakpoint=bool(bps))
+        for line in bps:
+            dbg.set_break(filename, int(line))
+        dbg.run(compile(tree, filename, "exec"), ns)
+        value = ns.pop("__pycode_last__", None)
+        if dbg.stopped:
+            print("Debugging stopped.")
+            return True
+        if has_last and value is not None:
+            ns["_"] = value
+            _emit("result", {"data": _mime_bundle(value)})
+        return True
+    except _bdb.BdbQuit:
+        print("Debugging stopped.")
+        return True
+    except BaseException as e:  # noqa: BLE001
+        _report(e)
+        return False
+    finally:
+        sys.settrace(None)
+        _in_cell[0] = False
+        _show_figures()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        try:
+            os.chdir(old_cwd)
+        except OSError:
+            pass

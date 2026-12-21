@@ -22,6 +22,7 @@ const HELP = `${C.bold}pycode terminal${C.reset}  ${C.dim}(Python runs in your b
   ${C.cyan}python -c${C.reset} "code"        run a line of code      ${C.cyan}python -m${C.reset} module   run a module
   ${C.cyan}pip install${C.reset} name        install a package       ${C.cyan}pip list${C.reset}          available packages
   ${C.cyan}pytest${C.reset} [path]           run tests
+  ${C.cyan}debug${C.reset} file.py [args]   run a file step by step (also: python -m pdb file.py)
 
   ${C.cyan}ls${C.reset} [-a] [path]   ${C.cyan}cd${C.reset} path   ${C.cyan}pwd${C.reset}   ${C.cyan}cat${C.reset} file   ${C.cyan}head${C.reset}/${C.cyan}tail${C.reset} [-n N] file   ${C.cyan}wc${C.reset} [-l] file
   ${C.cyan}mkdir${C.reset} [-p] dir   ${C.cyan}touch${C.reset} file   ${C.cyan}rm${C.reset} [-r] path   ${C.cyan}cp${C.reset} from to   ${C.cyan}mv${C.reset} from to
@@ -560,6 +561,19 @@ export class Shell {
       case 'python3':
       case 'py':
         return this.python(args, ctx);
+      case 'debug': {
+        if (!args[0]) {
+          ctx.err('Usage: debug file.py [arguments]   (runs the file step by step)\n');
+          return 2;
+        }
+        const path = this.resolve(args[0]);
+        if (!(await python.call('exists', path))) {
+          ctx.err(`debug: can't open file '${args[0]}': No such file or directory\n`);
+          return 2;
+        }
+        this.write(`\x1b[2mDebugging ${args[0]}: use the toolbar (or F10 step, F11 step into, F5 continue, Shift+F5 stop).\x1b[0m\r\n`);
+        return python.call('debugScript', path, args.slice(1), $state.snapshot(app.breakpoints), 'term');
+      }
       case 'pip':
       case 'pip3':
         return python.call('pip', args);
@@ -591,6 +605,7 @@ export class Shell {
       return 0;
     }
     if (args[0] === '-c') return python.call('runCode', args[1] ?? '', args.slice(2), 'term');
+    if (args[0] === '-m' && args[1] === 'pdb' && args[2]) return this.command(['debug', ...args.slice(2)], ctx);
     if (args[0] === '-m') {
       if (!args[1]) {
         ctx.err('python -m needs a module name\n');

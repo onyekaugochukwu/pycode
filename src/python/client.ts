@@ -9,6 +9,7 @@ export type PyEvent =
   | { event: 'display' | 'result'; data: { target: string; data: Record<string, string>; metadata?: Record<string, unknown> } }
   | { event: 'error'; data: { target: string; ename: string; evalue: string } }
   | { event: 'input'; data: { target: string; id: number; prompt: string } }
+  | { event: 'debug'; data: { target: string; id: number; state: string } }
   | { event: 'busy'; data: { target: string; busy: boolean } }
   | { event: 'status'; data: { text: string } };
 

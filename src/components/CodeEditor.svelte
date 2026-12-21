@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { monaco, lint, formatPython } from '../editor/setup';
   import { openModel, getEntry, reloadIfClean, revealers } from '../editor/models';
-  import { app, relPath, flushers } from '../state.svelte';
+  import { app, relPath, flushers, debugRevealers } from '../state.svelte';
   import { terminal } from '../terminal/instance';
   import Icon from './Icon.svelte';
   import DOMPurify from 'dompurify';
@@ -52,6 +52,29 @@
     await shell.run(`python ${/\s/.test(target) ? `"${target}"` : target}`);
   }
 
+  export async function debug() {
+    await save();
+    app.panelOpen = true;
+    app.panel = 'terminal';
+    const shell = terminal.shell;
+    if (!shell) return;
+    const target = path.startsWith(shell.cwd + '/') ? path.slice(shell.cwd.length + 1) : path;
+    await shell.run(`debug ${/\s/.test(target) ? `"${target}"` : target}`);
+  }
+
+  /* breakpoints (red dots) and the line where the debugger is paused */
+  let decorations: monaco.editor.IEditorDecorationsCollection | undefined;
+  $effect(() => {
+    const bps = app.breakpoints[path] ?? [];
+    const paused = app.debug && app.debug.file === path ? app.debug.line : null;
+    if (!editor) return;
+    decorations ??= editor.createDecorationsCollection();
+    decorations.set([
+      ...bps.map((line) => ({ range: new monaco.Range(line, 1, line, 1), options: { glyphMarginClassName: 'pc-breakpoint', glyphMarginHoverMessage: { value: 'Breakpoint: the debugger stops here (click or F9 to remove)' }, stickiness: 1 } })),
+      ...(paused ? [{ range: new monaco.Range(paused, 1, paused, 1), options: { isWholeLine: true, className: 'pc-debug-line', glyphMarginClassName: 'pc-debug-arrow' } }] : []),
+    ]);
+  });
+
   async function runLint() {
     const e = getEntry(path);
     if (e) app.problems[path] = await lint(e.model);
@@ -86,12 +109,29 @@
       quickSuggestions: { other: true, comments: false, strings: false },
       parameterHints: { enabled: true },
       padding: { top: 8 },
+      glyphMargin: isPython,
       'semanticHighlighting.enabled': false,
     } as monaco.editor.IStandaloneEditorConstructionOptions);
     // Actions, not addCommand: addCommand shortcuts are global, so with several files open
     // Ctrl+S / F5 would act on whichever editor was created last.
     editor.addAction({ id: 'pycode.save', label: 'Save', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS], run: () => void save() });
     editor.addAction({ id: 'pycode.run-file', label: 'Run this file in the terminal', keybindings: [monaco.KeyCode.F5], run: () => void (isPython ? run() : undefined) });
+    if (isPython) {
+      editor.addAction({
+        id: 'pycode.toggle-breakpoint',
+        label: 'Toggle breakpoint',
+        keybindings: [monaco.KeyCode.F9],
+        run: (ed) => {
+          const line = ed.getPosition()?.lineNumber;
+          if (line) app.toggleBreakpoint(path, line);
+        },
+      });
+      editor.addAction({ id: 'pycode.debug-file', label: 'Debug this file (step by step)', run: () => void debug() });
+      // Click in the margin left of the line numbers to add or remove a breakpoint.
+      editor.onMouseDown((e) => {
+        if (e.target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && e.target.position) app.toggleBreakpoint(path, e.target.position.lineNumber);
+      });
+    }
     editor.onDidChangeModelContent(() => {
       const e = getEntry(path)!;
       app.setDirty(path, e.model.getAlternativeVersionId() !== e.savedVersion);
@@ -111,7 +151,12 @@
     });
     runLint();
     editor.focus();
+    debugRevealers.add(revealPaused);
   });
+
+  function revealPaused(p: string, line: number) {
+    if (p === path) editor?.revealLineInCenterIfOutsideViewport(line);
+  }
 
   const flush = () => (app.tabs.find((t) => t.path === path)?.dirty ? save() : undefined);
   flushers.add(flush);
@@ -124,6 +169,7 @@
       if (app.settings.autoSave) save();
     }
     revealers.delete(path);
+    debugRevealers.delete(revealPaused);
     editor?.dispose();
   });
 
@@ -151,6 +197,7 @@
     {/if}
     {#if isPython}
       <button class="btn ghost small" onclick={() => editor?.getAction('editor.action.formatDocument')?.run()} title="Format with Ruff (Shift+Alt+F)"><Icon name="format" size={13} /> Format</button>
+      <button class="btn ghost small" onclick={debug} disabled={app.status !== 'ready' || app.busy} title="Run step by step. Click left of a line number (or press F9) to add a breakpoint."><Icon name="bug" size={13} /> Debug</button>
       <button class="btn primary small" onclick={run} disabled={app.status !== 'ready'} title="Save and run in the terminal (F5)"><Icon name="play" size={12} /> Run</button>
     {/if}
   </div>

@@ -60,6 +60,8 @@
       <dt><kbd>Ctrl</kbd>+<kbd>\</kbd></dt><dd>Open the file in a second editor</dd>
       <dt><kbd>Esc</kbd></dt><dd>In a notebook cell: leave the editor. Then <kbd>A</kbd>/<kbd>B</kbd> add a cell above/below, <kbd>D</kbd><kbd>D</kbd> deletes (<kbd>Z</kbd> undoes), <kbd>M</kbd>/<kbd>Y</kbd> Markdown/code, <kbd>O</kbd> hides output, <kbd>↑</kbd><kbd>↓</kbd> move, <kbd>Enter</kbd> edits</dd>
       <dt><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd></dt><dd>Presentation mode (large text)</dd>
+      <dt><kbd>F9</kbd></dt><dd>Add or remove a breakpoint (or click left of the line number)</dd>
+      <dt>Debugging</dt><dd><kbd>F10</kbd> step over, <kbd>F11</kbd> step into, <kbd>Shift</kbd>+<kbd>F11</kbd> step out, <kbd>F5</kbd> continue, <kbd>Shift</kbd>+<kbd>F5</kbd> stop</dd>
       <dt><kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd></dt><dd>Format the file</dd>
       <dt><kbd>F1</kbd></dt><dd>Command palette (in the editor)</dd>
       <dt><kbd>Ctrl</kbd>+<kbd>`</kbd></dt><dd>Show or hide the terminal</dd>

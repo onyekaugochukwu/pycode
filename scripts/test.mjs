@@ -475,6 +475,68 @@ console.log('\nSingle file (file://)');
   const exported = await p.evaluate(() => window.pycode.python.call('read', '/workspace/test.py').catch(() => ''));
   check('export a notebook as a .py script with # %% cells', /# %% \[markdown\]\n# # Test notebook/.test(exported) && /# %%\nx = 21/.test(exported), exported.slice(0, 300));
 
+  /* ---- debugger ---- */
+  await p.evaluate(() => window.pycode.python.call('write', '/workspace/dbg.py', 'def double(x):\n    y = x * 2\n    return y\n\ntotal = 0\nfor i in range(3):\n    total += double(i)\nprint("total", total)\n'));
+  await p.evaluate(() => window.pycode.app.open('/workspace/dbg.py'));
+  await sleep(1200);
+  await p.evaluate(() => window.pycode.app.toggleBreakpoint('/workspace/dbg.py', 3));
+  await sleep(200);
+  check('breakpoints show as red dots in the margin', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .pc-breakpoint')));
+  await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .bar button')].find((b) => /Debug/.test(b.textContent)).click());
+  await p.waitForFunction(() => window.pycode.app.debug?.line === 3, { timeout: 60000 }).catch(() => {});
+  let dbgState = await p.evaluate(() => JSON.parse(JSON.stringify(window.pycode.app.debug)));
+  check('Debug runs to the breakpoint and pauses', dbgState?.line === 3 && dbgState.locals.some((v) => v.name === 'x' && v.value === '0'), JSON.stringify(dbgState));
+  check('paused line is highlighted; side bar shows variables and call stack', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .pc-debug-line') && window.pycode.app.side === 'debug' && /double\(\)/.test(document.querySelector('.side .stack')?.textContent ?? '')));
+  await p.screenshot({ path: 'test-output/debugger.png' });
+  await p.keyboard.press('F5');
+  await p.waitForFunction(() => window.pycode.app.debug?.locals?.some((v) => v.name === 'x' && v.value === '1'), { timeout: 30000 }).catch(() => {});
+  check('F5 continues to the next breakpoint hit', await p.evaluate(() => window.pycode.app.debug?.locals?.some((v) => v.name === 'x' && v.value === '1')));
+  check('changed values are highlighted', await p.evaluate(() => document.querySelectorAll('.side tr.changed').length > 0));
+  await p.keyboard.down('Shift'); await p.keyboard.press('F5'); await p.keyboard.up('Shift');
+  t = await waitTerm(p, /Debugging stopped/, 30000);
+  await p.waitForFunction(() => !window.pycode.app.debugging, { timeout: 30000 }).catch(() => {});
+  check('Shift+F5 stops debugging and restores the side bar', /Debugging stopped/.test(t) && (await p.evaluate(() => !window.pycode.app.debugging && window.pycode.app.side !== 'debug')), t.slice(-200));
+
+  await p.evaluate(() => window.pycode.app.toggleBreakpoint('/workspace/dbg.py', 3));
+  await typeTerm(p, 'python -m pdb dbg.py');
+  await p.waitForFunction(() => window.pycode.app.debug?.line === 1, { timeout: 60000 }).catch(() => {});
+  check('without breakpoints, debugging pauses on the first line', await p.evaluate(() => window.pycode.app.debug?.line === 1));
+  const step = async (k, shift = false) => {
+    const before = await p.evaluate(() => window.pycode.app.debug?.line + ':' + window.pycode.app.debug?.stack.length);
+    if (shift) await p.keyboard.down('Shift');
+    await p.keyboard.press(k);
+    if (shift) await p.keyboard.up('Shift');
+    await p.waitForFunction((b) => window.pycode.app.debug && window.pycode.app.debug.line + ':' + window.pycode.app.debug.stack.length !== b, { timeout: 20000 }, before).catch(() => {});
+    return p.evaluate(() => ({ line: window.pycode.app.debug?.line, fn: window.pycode.app.debug?.stack[0]?.name }));
+  };
+  const s1 = await step('F10');
+  const s2 = await step('F10');
+  const s3 = await step('F10');
+  const s4 = await step('F11');
+  const s5 = await step('F10');
+  const s6 = await step('F11', true);
+  check('F10 steps over, F11 steps into, Shift+F11 steps out', s1.line === 5 && s2.line === 6 && s3.line === 7 && s4.fn === 'double()' && s4.line === 2 && s5.line === 3 && s6.fn === '(top level)', JSON.stringify([s1, s2, s3, s4, s5, s6]));
+  await p.keyboard.press('F5');
+  t = await waitTerm(p, /total 6/, 30000);
+  check('continuing runs the program to the end', /total 6/.test(t), t.slice(-200));
+  await p.waitForFunction(() => !window.pycode.app.debugging, { timeout: 20000 }).catch(() => {});
+
+  const dnb = { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [{ cell_type: 'code', id: 'g1', metadata: {}, execution_count: null, outputs: [], source: 'a = 5\nb = a * 3\nprint("b is", b)' }] };
+  await p.evaluate((s) => window.pycode.python.call('write', '/workspace/dbgnb.ipynb', s), JSON.stringify(dnb));
+  await p.evaluate(() => window.pycode.app.open('/workspace/dbgnb.ipynb'));
+  await p.waitForSelector('.view:not(.hidden) .cell .dbg', { timeout: 30000 });
+  await sleep(400);
+  await p.evaluate(() => document.querySelector('.view:not(.hidden) .cell .dbg').click());
+  await p.waitForFunction(() => window.pycode.app.debug?.line === 1, { timeout: 60000 }).catch(() => {});
+  const n1 = await step('F10');
+  const n2 = await step('F10');
+  check('Debug cell steps through a notebook cell', n1.line === 2 && n2.line === 3 && (await p.evaluate(() => window.pycode.app.debug?.locals.some((v) => v.name === 'b' && v.value === '15'))), JSON.stringify([n1, n2]));
+  check('the paused line is highlighted in the cell', await p.evaluate(() => !!document.querySelector('.view:not(.hidden) .cell .pc-debug-line')));
+  await p.keyboard.press('F5');
+  await p.waitForFunction(() => !window.pycode.app.debugging, { timeout: 20000 }).catch(() => {});
+  await sleep(400);
+  check('…and the cell output appears when it finishes', /b is 15/.test(await p.evaluate(() => document.querySelector('.view:not(.hidden) .outputs')?.textContent ?? '')));
+
   /* ---- protecting work: history, recycle bin, backups, storage ---- */
   const hidden = await p.evaluate(() => !window.pycode.app.tree['/workspace'].some((f) => f.name === '.pycode'));
   check('Explorer hides the history/bin folder', hidden);

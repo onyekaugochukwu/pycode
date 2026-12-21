@@ -33,7 +33,23 @@ export interface Toast {
 }
 
 export type Dialog = { kind: 'history'; path: string } | { kind: 'bin' } | { kind: 'restore'; file: File } | null;
-export type Side = 'explorer' | 'search' | 'outline' | 'help';
+export type Side = 'explorer' | 'search' | 'outline' | 'help' | 'debug';
+
+export interface DebugVar {
+  name: string;
+  type: string;
+  size: string;
+  value: string;
+}
+export interface DebugPause {
+  target: string;
+  id: number;
+  file: string;
+  line: number;
+  stack: { name: string; file: string; line: number }[];
+  locals: DebugVar[];
+  globals: DebugVar[];
+}
 
 export interface StorageInfo {
   files: number;
@@ -128,6 +144,15 @@ class AppState {
   split = $state<string | null>(null);
   /** Quick Open (Ctrl+P) is showing. */
   quickOpen = $state(false);
+  /** A debugging session is running (from start until the program ends). */
+  debugging = $state(false);
+  /** Where the debugger is paused, or null while the program runs. */
+  debug = $state<DebugPause | null>(null);
+  /** Values at the previous pause, to highlight what changed. */
+  debugPrevious = $state<Record<string, string>>({});
+  sideBeforeDebug: { side: Side; open: boolean } = { side: 'explorer', open: true };
+  /** Breakpoints: file path -> line numbers. */
+  breakpoints = $state<Record<string, number[]>>(load('breakpoints', {}));
   storage = $state<StorageInfo | null>(null);
   /** Time of the last backup download (ms), or 0. */
   lastBackup = $state(Number(localStorage.getItem('pycode:last-backup') || 0));
@@ -188,6 +213,15 @@ class AppState {
       this.busy = e.data.busy;
       this.busyTarget = e.data.busy ? e.data.target : '';
       editorState.busy = e.data.busy;
+      if (!e.data.busy && this.debugging) {
+        this.debugging = false;
+        this.debug = null;
+        this.debugPrevious = {};
+        if (this.side === 'debug') {
+          this.side = this.sideBeforeDebug.side;
+          this.sideOpen = this.sideBeforeDebug.open;
+        }
+      }
       this.statusText = e.data.busy ? 'Running…' : 'Ready';
       if (!e.data.busy) {
         // Code may have created or changed files.
@@ -198,6 +232,19 @@ class AppState {
       }
     } else if (e.event === 'status') {
       this.statusText = e.data.text;
+    } else if (e.event === 'debug') {
+      const st = JSON.parse(e.data.state);
+      if (!this.debugging) this.sideBeforeDebug = { side: this.side, open: this.sideOpen };
+      this.debugging = true;
+      this.debug = { target: e.data.target, id: e.data.id, ...st };
+      this.statusText = `Paused at line ${st.line}`;
+      // Variables and the call stack show in the side bar; the terminal stays visible for output.
+      this.side = 'debug';
+      this.sideOpen = true;
+      if (st.file.startsWith('/')) {
+        this.open(st.file);
+        setTimeout(() => debugRevealers.forEach((fn) => fn(st.file, st.line)), 50);
+      }
     }
   }
 
@@ -266,6 +313,30 @@ class AppState {
     if (this.active === path) this.active = this.tabs[Math.min(i, this.tabs.length - 1)]?.path ?? null;
     if (this.split !== path) closeListeners.forEach((fn) => fn(path));
     this.persistTabs();
+  }
+
+  /* ---------------- debugger ---------------- */
+
+  toggleBreakpoint(path: string, line: number) {
+    const list = new Set(this.breakpoints[path] ?? []);
+    if (list.has(line)) list.delete(line);
+    else list.add(line);
+    if (list.size) this.breakpoints[path] = [...list].sort((a, b) => a - b);
+    else delete this.breakpoints[path];
+    save('breakpoints', this.breakpoints);
+  }
+
+  /** Sends continue / over / into / out / stop to the paused program. */
+  debugCommand(cmd: 'continue' | 'over' | 'into' | 'out' | 'stop') {
+    const d = this.debug;
+    if (!d) {
+      if (cmd === 'stop' && this.debugging) python.stop();
+      return;
+    }
+    this.debugPrevious = Object.fromEntries([...d.globals, ...d.locals].map((v) => [v.name, v.value]));
+    this.debug = null;
+    this.statusText = 'Running…';
+    python.sendInput(d.id, cmd);
   }
 
   /** Shows a file in the second editor, next to the main one. */
@@ -541,6 +612,8 @@ class AppState {
 }
 
 export const closeListeners = new Set<(path: string) => void>();
+/** Editors register here to scroll to the line where the debugger paused. */
+export const debugRevealers = new Set<(path: string, line: number) => void>();
 export const renameListeners = new Set<(from: string, to: string) => void>();
 
 export const EMPTY_NOTEBOOK = JSON.stringify(
