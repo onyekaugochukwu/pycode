@@ -33,12 +33,14 @@
     try {
       if (kind === 'plotly') {
         const Plotly = await loadPlotly();
-        const data = typeof spec === 'string' ? JSON.parse(spec) : spec;
+        const data = typeof spec === 'string' ? JSON.parse(spec) : JSON.parse(JSON.stringify(spec));
         await Plotly.newPlot(host, data.data ?? [], { ...(data.layout ?? {}), autosize: true }, { responsive: true, displaylogo: false });
         cleanup = () => Plotly.purge(host);
       } else {
         const { default: embed } = await import('vega-embed');
-        const result = await embed(host, typeof spec === 'string' ? JSON.parse(spec) : spec, {
+        // A plain copy: notebook outputs are reactive proxies, which vega-embed can't clone.
+        const plain = typeof spec === 'string' ? JSON.parse(spec) : JSON.parse(JSON.stringify(spec));
+        const result = await embed(host, plain, {
           actions: { export: true, source: false, compiled: false, editor: false },
           theme: app.settings.theme === 'dark' ? 'dark' : undefined,
         });
