@@ -59,7 +59,7 @@
     editor = monaco.editor.create(host, {
       model: entry.model,
       theme: app.settings.theme === 'dark' ? 'pycode-dark' : 'pycode-light',
-      fontSize: app.settings.fontSize,
+      fontSize: app.fontSize,
       fontFamily: "'Cascadia Code', 'JetBrains Mono', Consolas, 'SF Mono', Menlo, monospace",
       fontLigatures: true,
       automaticLayout: true,
@@ -116,7 +116,7 @@
   });
 
   $effect(() => {
-    editor?.updateOptions({ fontSize: app.settings.fontSize });
+    editor?.updateOptions({ fontSize: app.fontSize });
     monaco.editor.setTheme(app.settings.theme === 'dark' ? 'pycode-dark' : 'pycode-light');
   });
 

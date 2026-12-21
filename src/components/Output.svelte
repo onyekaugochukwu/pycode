@@ -22,7 +22,9 @@
   {#if output.traceback?.length}<pre class="stream stderr error">{output.traceback.join('\n')}</pre>{/if}
 {:else}
   {@const d = output.data}
-  {#if d['image/png']}
+  {#if output.metadata?.pycode === 'hint'}
+    <div class="hint"><span class="bulb">💡</span><div class="html markdown">{@html html(marked.parse(join(d['text/markdown'])) as string)}</div></div>
+  {:else if d['image/png']}
     <img class="figure" alt="Figure" src="data:image/png;base64,{join(d['image/png']).replace(/\s/g, '')}" />
   {:else if d['image/svg+xml']}
     <div class="html">{@html html(join(d['image/svg+xml']))}</div>
@@ -36,6 +38,24 @@
 {/if}
 
 <style>
+  .hint {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    margin: 6px 0 2px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border-left: 3px solid #56c8d8;
+    background: color-mix(in srgb, #56c8d8 10%, transparent);
+    font-size: 13.5px;
+    line-height: 1.5;
+  }
+  .hint .markdown :global(p) {
+    margin: 0;
+  }
+  .bulb {
+    flex: none;
+  }
   .stream {
     margin: 0;
     padding: 6px 10px;

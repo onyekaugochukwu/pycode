@@ -20,7 +20,7 @@
   onMount(() => {
     term = new Terminal({
       fontFamily: "'Cascadia Code', 'JetBrains Mono', Consolas, 'SF Mono', Menlo, monospace",
-      fontSize: 13,
+      fontSize: app.settings.present ? 20 : 13,
       cursorBlink: true,
       convertEol: false,
       scrollback: 5000,
@@ -61,6 +61,13 @@
 
   $effect(() => {
     if (term) term.options.theme = themes[app.settings.theme];
+  });
+  $effect(() => {
+    const size = app.settings.present ? 20 : 13;
+    if (term && term.options.fontSize !== size) {
+      term.options.fontSize = size;
+      queueMicrotask(() => fit?.fit());
+    }
   });
   $effect(() => {
     if (visible && term) {

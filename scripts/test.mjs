@@ -190,9 +190,118 @@ console.log('\nSingle file (file://)');
     }));
     check('pandas notebook: tables, a chart and no errors', r.tables > 0 && r.imgs > 0 && r.errs.length === 0, JSON.stringify(r));
     await p.screenshot({ path: 'test-output/pandas.png' });
+
+    // The sample exercises' checks accept a correct solution (pandas and %%sql).
+    const solve = async (src, dst, answers) => {
+      const nbj = JSON.parse(await p.evaluate((f) => window.pycode.python.call('read', f), src));
+      let k = 0;
+      for (const c of nbj.cells) if (c.metadata?.pycode?.exercise) c.source = answers[k++];
+      await p.evaluate((f, s) => window.pycode.python.call('write', f, s), dst, JSON.stringify(nbj));
+      await p.evaluate((f) => window.pycode.app.open(f), dst);
+      await p.waitForSelector('.view:not(.hidden) .cell', { timeout: 30000 });
+      await sleep(1000);
+      await (await p.evaluateHandle(() => [...document.querySelectorAll('.view:not(.hidden) .bar button')].find((b) => /Run all/.test(b.textContent)))).click();
+      await sleep(500);
+      await p.waitForFunction(() => !window.pycode.app.busy && !document.querySelector('.view:not(.hidden) .spin'), { timeout: 240000 });
+      const errs = await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .outputs .error')].map((e) => e.textContent.slice(-300)));
+      for (const b of await p.$$('.view:not(.hidden) .exbar .btn.primary')) {
+        await b.click();
+        await sleep(300);
+        await p.waitForFunction(() => !window.pycode.app.busy && ![...document.querySelectorAll('.view:not(.hidden) .exbar .btn.primary')].some((x) => /Checking/.test(x.textContent)), { timeout: 120000 });
+      }
+      const results = await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .result')].map((r) => (r.classList.contains('ok') ? 'ok' : r.textContent)));
+      return { errs, results };
+    };
+    const pd = await solve('/workspace/notebooks/01_pandas_basics.ipynb', '/workspace/notebooks/solved_pandas.ipynb', [
+      'payments = pd.read_csv("../data/payments.csv")\ntop_method = payments["method"].value_counts().idxmax()',
+      'orders = pd.read_csv("../data/orders.csv")\nfee_by_state = orders.merge(customers[["customer_id", "state"]], on="customer_id").groupby("state")["delivery_fee"].mean()',
+    ]);
+    check('pandas sample exercises: solutions pass their checks', !pd.errs.length && pd.results.length === 2 && pd.results.every((r) => r === 'ok'), JSON.stringify(pd));
+    const sq = await solve('/workspace/notebooks/02_sql_with_duckdb.ipynb', '/workspace/notebooks/solved_sql.ipynb', [
+      "%%sql top_customers\nSELECT customer_id, COUNT(*) AS orders\nFROM '../data/orders.csv'\nGROUP BY customer_id\nORDER BY orders DESC, customer_id\nLIMIT 5",
+    ]);
+    check('SQL notebook: %%sql on files and DataFrames, results stored, exercise passes', !sq.errs.length && sq.results.length === 1 && sq.results[0] === 'ok', JSON.stringify(sq));
+    const tables = await p.evaluate(() => document.querySelectorAll('.view:not(.hidden) .outputs table').length);
+    check('%%sql results show as tables', tables >= 3, String(tables));
+    await p.screenshot({ path: 'test-output/sql.png' });
+    const sqlHint = await p.evaluate(async () => {
+      await window.pycode.python.call('runCell', '/workspace/notebooks/solved_sql.ipynb', '%%sql\nSELECT * FROM prodcts', 'cell:x');
+      return '';
+    });
+    void sqlHint;
   } else {
     console.log('  - pandas not bundled here; skipping the pandas notebook test');
   }
+
+  /* ---- teaching: error hints, magics, exercises, presentation mode ---- */
+  await typeTerm(p, 'python -c "total = 5; print(totl)"');
+  t = (await waitTerm(p, /print\(totl\)"[\s\S]*Hint:/)).split('print(totl)"').pop();
+  check('terminal errors get a plain-English hint', /Hint: Python doesn't know the name totl\. Did you mean total\?/.test(t.replace(/\x1b\[[0-9;]*m/g, '')), t.slice(-400));
+  const nb2 = {
+    nbformat: 4, nbformat_minor: 5, metadata: {},
+    cells: [
+      { cell_type: 'code', id: 'h1', metadata: {}, execution_count: null, outputs: [], source: 'n = 3\nprint("n = " + n)' },
+      { cell_type: 'code', id: 'm1', metadata: {}, execution_count: null, outputs: [], source: '%matplotlib inline\n%time y = sum(range(1000))\n%timeit sum(range(10))\n!ls\ny' },
+      { cell_type: 'code', id: 'm2', metadata: {}, execution_count: null, outputs: [], source: '%%time\nz = 2 ** 10\nz' },
+      { cell_type: 'code', id: 'e1', metadata: { pycode: { exercise: { check: 'assert answer == 42, "Not quite: answer should be 6 times 7"', hint: 'Multiply 6 by 7.' } } }, execution_count: null, outputs: [], source: 'answer = 41' },
+      { cell_type: 'code', id: 'e2', metadata: { pycode: { exercise: { check: 'assert double(4) == 8' } } }, execution_count: null, outputs: [], source: 'def double(x):\n    return x * 2' },
+      { cell_type: 'code', id: 'e3', metadata: { pycode: { exercise: { check: 'assert missing_name > 0' } } }, execution_count: null, outputs: [], source: 'x = 1' },
+    ],
+  };
+  await p.evaluate((s) => window.pycode.python.call('write', '/workspace/teach.ipynb', s), JSON.stringify(nb2));
+  await p.evaluate(() => window.pycode.app.open('/workspace/teach.ipynb'));
+  await p.waitForSelector('.view:not(.hidden) .cell', { timeout: 30000 });
+  await sleep(800);
+  await (await p.evaluateHandle(() => [...document.querySelectorAll('.view:not(.hidden) .bar button')].find((b) => /Run all/.test(b.textContent)))).click();
+  await sleep(500);
+  // Run all stops at the first error (cell h1); run the rest one by one.
+  await p.waitForFunction(() => !window.pycode.app.busy, { timeout: 60000 });
+  const hintText = await p.evaluate(() => document.querySelector('.view:not(.hidden) .hint')?.textContent ?? '');
+  check('notebook errors get a hint box under the cell', /combining text and a number/.test(hintText), hintText);
+  for (const i of [1, 2]) {
+    await p.evaluate((i) => document.querySelectorAll('.view:not(.hidden) .cell')[i].querySelector('.run').click(), i);
+    await sleep(300);
+    await p.waitForFunction(() => !window.pycode.app.busy, { timeout: 60000 });
+  }
+  const magic = await p.evaluate(() => [...document.querySelectorAll('.view:not(.hidden) .cell')].slice(1, 3).map((c) => c.querySelector('.outputs')?.innerText ?? '').join('\n---\n'));
+  check('magics: %matplotlib, %time, %timeit, !ls message, %%time', /Wall time/.test(magic) && /per loop/.test(magic) && /only support pip/.test(magic) && /499500/.test(magic) && /1024/.test(magic), magic);
+  const checkBtn = async (i) => {
+    await p.evaluate((i) => [...document.querySelectorAll('.view:not(.hidden) .cell')][i].querySelector('.exbar .btn.primary').click(), i);
+    await p.waitForFunction((i) => !!document.querySelectorAll('.view:not(.hidden) .cell')[i].querySelector('.result'), { timeout: 60000 }, i).catch(() => {});
+    return p.evaluate((i) => {
+      const r = document.querySelectorAll('.view:not(.hidden) .cell')[i].querySelector('.result');
+      return { ok: r?.classList.contains('ok'), text: r?.textContent ?? '' };
+    }, i);
+  };
+  let r1 = await checkBtn(3);
+  check('Check shows the assert message for a wrong answer', !r1.ok && /answer should be 6 times 7/.test(r1.text), JSON.stringify(r1));
+  const r2 = await checkBtn(4);
+  check('Check passes a correct answer', r2.ok && /Correct/.test(r2.text), JSON.stringify(r2));
+  const r3 = await checkBtn(5);
+  check('Check explains a missing variable', !r3.ok && /no variable called missing_name/.test(r3.text), JSON.stringify(r3));
+  const prog = await p.evaluate(() => document.querySelector('.view:not(.hidden) .progress')?.textContent ?? '');
+  check('exercise progress in the toolbar', /1\/3/.test(prog), prog);
+  await p.evaluate(() => { const b = [...document.querySelectorAll('.view:not(.hidden) .exbar button')].find((x) => /Show hint/.test(x.textContent)); b?.click(); });
+  await sleep(200);
+  check('hint button reveals the hint', /Multiply 6 by 7/.test(await p.evaluate(() => document.querySelector('.view:not(.hidden) .exhint')?.textContent ?? '')));
+  check('students don\'t see check code', await p.evaluate(() => !document.querySelector('.view:not(.hidden) .teacher')));
+  await p.evaluate(() => (window.pycode.app.settings.teacher = true));
+  await sleep(500);
+  check('Teacher tools show the check code', await p.evaluate(() => document.querySelectorAll('.view:not(.hidden) .teacher').length === 3));
+  await p.screenshot({ path: 'test-output/exercises.png' });
+  await p.evaluate(() => (window.pycode.app.settings.teacher = false));
+  await sleep(1800);
+  const savedNb = JSON.parse(await p.evaluate(() => window.pycode.python.call('read', '/workspace/teach.ipynb')));
+  check('passed exercises are saved in the notebook', savedNb.cells[4].metadata.pycode.exercise.passed === true && !savedNb.cells[3].metadata.pycode.exercise.passed, JSON.stringify(savedNb.cells[4].metadata));
+
+  // Presentation mode
+  await p.keyboard.down('Control'); await p.keyboard.down('Alt'); await p.keyboard.press('p'); await p.keyboard.up('Alt'); await p.keyboard.up('Control');
+  await sleep(500);
+  const pres = await p.evaluate(() => ({ cls: document.documentElement.classList.contains('present'), font: window.pycode.app.fontSize }));
+  check('presentation mode (Ctrl+Alt+P) enlarges text', pres.cls && pres.font >= 20, JSON.stringify(pres));
+  await p.screenshot({ path: 'test-output/present.png' });
+  await p.keyboard.down('Control'); await p.keyboard.down('Alt'); await p.keyboard.press('p'); await p.keyboard.up('Alt'); await p.keyboard.up('Control');
+  await sleep(300);
 
   /* ---- protecting work: history, recycle bin, backups, storage ---- */
   const hidden = await p.evaluate(() => !window.pycode.app.tree['/workspace'].some((f) => f.name === '.pycode'));

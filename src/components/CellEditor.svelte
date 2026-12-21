@@ -26,7 +26,7 @@
     editor = monaco.editor.create(host, {
       model,
       theme: app.settings.theme === 'dark' ? 'pycode-dark' : 'pycode-light',
-      fontSize: app.settings.fontSize,
+      fontSize: app.fontSize,
       fontFamily: "'Cascadia Code', 'JetBrains Mono', Consolas, 'SF Mono', Menlo, monospace",
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
@@ -61,6 +61,11 @@
       lint(model);
     }
     if (autofocus) editor.focus();
+  });
+
+  $effect(() => {
+    const size = app.fontSize;
+    editor?.updateOptions({ fontSize: size });
   });
 
   onDestroy(() => {

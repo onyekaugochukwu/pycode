@@ -19,7 +19,7 @@ const CDN = `https://cdn.jsdelivr.net/pyodide/v${version}/full/`;
 /** Shipped in the hosted app and the installable app. */
 const FULL = ['numpy', 'pandas', 'matplotlib', 'scipy', 'scikit-learn', 'statsmodels', 'polars', 'duckdb', 'pyarrow', 'jedi', 'micropip', 'pytest', 'openpyxl'];
 /** Shipped inside the single pycode.html file (kept smaller). */
-const SINGLE = ['numpy', 'pandas', 'matplotlib', 'jedi', 'micropip', 'pytest'];
+const SINGLE = ['numpy', 'pandas', 'matplotlib', 'duckdb', 'jedi', 'micropip', 'pytest'];
 /** Pure-Python packages that aren't in Pyodide's lock file, taken from PyPI. */
 const EXTRA = [{ name: 'seaborn', depends: ['numpy', 'pandas', 'matplotlib'], imports: ['seaborn'], single: false }];
 

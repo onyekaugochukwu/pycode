@@ -182,7 +182,9 @@ export async function lint(model: monaco.editor.ITextModel): Promise<Problem[]> 
   const ws = await loadRuff();
   let diags: Diagnostic[] = [];
   try {
-    diags = (model.uri.scheme === 'cell' ? ws.cell : ws.script).check(model.getValue());
+    // Notebook magics (%pip, !pip, %time…) aren't Python: lint them as `pass`.
+    const text = model.uri.scheme === 'cell' ? model.getValue().replace(/^(\s*)[%!].*$/gm, '$1pass') : model.getValue();
+    diags = (model.uri.scheme === 'cell' ? ws.cell : ws.script).check(text);
   } catch {
     return [];
   }

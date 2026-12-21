@@ -219,3 +219,15 @@ select:focus {
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* Presentation mode: larger text for projecting. Editors and the terminal get
+   bigger fonts directly; outputs, tables and side panels are zoomed. */
+html.present .outputs,
+html.present .markdown,
+html.present .side,
+html.present .tabbar,
+html.present .ptabs,
+html.present .pane,
+html.present .bar {
+  zoom: 1.3;
+}

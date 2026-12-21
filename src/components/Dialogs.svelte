@@ -59,7 +59,7 @@
         originalEditable: false,
         automaticLayout: true,
         renderSideBySide: diffHost.clientWidth > 700,
-        fontSize: app.settings.fontSize - 1,
+        fontSize: app.fontSize - 1,
         minimap: { enabled: false },
         scrollBeyondLastLine: false,
       });

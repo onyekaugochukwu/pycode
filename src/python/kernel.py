@@ -11,6 +11,7 @@ import io
 import json
 import linecache
 import os
+import re
 import sys
 import traceback
 import warnings
@@ -401,6 +402,17 @@ def _report(exc):
     lines = traceback.format_exception(type(exc), exc, tb)
     sys.stderr.write("".join(lines))
     _emit("error", {"ename": type(exc).__name__, "evalue": str(exc)})
+    hint = _hint(exc) if "_hint" in globals() else None
+    if hint:
+        sys.stderr.flush()
+        if _in_cell[0]:
+            _emit("display", {"data": {"text/markdown": hint, "text/plain": hint}, "metadata": {"pycode": "hint"}})
+        else:
+            plain = re.sub(r"`([^`]*)`", "\x1b[1m\\1\x1b[22m", hint)
+            sys.stderr.write(f"\x1b[36m\x1b[1mHint:\x1b[22m {plain}\x1b[0m\n")
+
+
+_in_cell = [False]
 
 
 def _register_source(filename, code):
@@ -423,17 +435,151 @@ def _new_namespace(nb):
     return {"__name__": "__main__", "__builtins__": builtins, "display": display}
 
 
+# ---- notebook magics: %%sql, %pip / !pip, %%time, %time, %timeit, %matplotlib
+
+_sql_connections = {}
+_MAGIC_LINE = re.compile(r"^(\s*)(%|!)(\w+)(.*)$")
+
+
+def _is_frame(v):
+    mod = type(v).__module__
+    return (mod.startswith("pandas") and type(v).__name__ == "DataFrame") or (mod.startswith("polars") and type(v).__name__ in ("DataFrame", "LazyFrame")) or (mod.startswith("pyarrow") and type(v).__name__ == "Table")
+
+
+def _sql_connection(nb):
+    import duckdb
+
+    con = _sql_connections.get(nb)
+    if con is None:
+        con = _sql_connections[nb] = duckdb.connect()
+    return con
+
+
+def _sql_cell(nb, ns, header, query):
+    """%%sql [name]: runs DuckDB SQL. DataFrames in the notebook are tables, CSV/Parquet
+    files can be queried by path, and the result is shown (and stored in `name`)."""
+    con = _sql_connection(nb)
+    for name, v in list(ns.items()):
+        if not name.startswith("_") and _is_frame(v):
+            try:
+                con.register(name, v)
+            except Exception:  # noqa: BLE001
+                pass
+    target = header.split()[0] if header.split() else None
+    if target and not target.isidentifier():
+        raise SyntaxError(f"%%sql: '{target}' isn't a valid variable name (use  %%sql result_name)")
+    rel = con.sql(query)
+    if rel is None:
+        return None
+    df = rel.df()
+    if target:
+        ns[target] = df
+    return df
+
+
+def sql_schema(nb):
+    """Tables a %%sql cell can use, for SQL completions: {name: [columns]}."""
+    ns = _namespaces.get(nb, {})
+    out = {}
+    for name, v in ns.items():
+        if not name.startswith("_") and _is_frame(v):
+            try:
+                out[name] = [str(c) for c in (v.columns if not hasattr(v, "column_names") else v.column_names)]
+            except Exception:  # noqa: BLE001
+                out[name] = []
+    con = _sql_connections.get(nb)
+    if con is not None:
+        try:
+            for (t,) in con.sql("select table_name from information_schema.tables where table_type = 'BASE TABLE'").fetchall():
+                out.setdefault(t, [c for (c,) in con.sql(f"select column_name from information_schema.columns where table_name = '{t}'").fetchall()])
+        except Exception:  # noqa: BLE001
+            pass
+    return json.dumps(out)
+
+
+async def _pycode_pip(args):
+    import micropip
+
+    if not args or args[0] != "install":
+        print("In notebooks pycode supports:  %pip install <package>")
+        return
+    names = [a for a in args[1:] if not a.startswith("-")]
+    print(f"Installing {', '.join(names)}…")
+    await micropip.install(names)
+    print(f"Successfully installed {', '.join(names)}")
+
+
+def _timeit(stmt, ns):
+    import timeit
+
+    t = timeit.Timer(stmt, globals=ns)
+    number, _ = t.autorange()
+    best = min(t.repeat(repeat=5, number=number)) / number
+    unit, scale = ("s", 1) if best >= 1 else ("ms", 1e3) if best >= 1e-3 else ("µs", 1e6) if best >= 1e-6 else ("ns", 1e9)
+    print(f"{best * scale:.3g} {unit} per loop (best of 5, {number} loop{'s' if number != 1 else ''} each)")
+
+
+def _translate_magics(code):
+    """Rewrites IPython-style magic lines into plain Python. Returns (code, cell_magic)."""
+    stripped = code.lstrip()
+    if stripped.startswith("%%"):
+        first, _, rest = stripped.partition("\n")
+        name, _, header = first[2:].partition(" ")
+        return rest, (name.strip(), header.strip())
+    out = []
+    for line in code.split("\n"):
+        m = _MAGIC_LINE.match(line)
+        if not m:
+            out.append(line)
+            continue
+        indent, sigil, name, rest = m.groups()
+        args = rest.split()
+        if name == "pip" or (sigil == "!" and name in ("pip", "pip3")):
+            out.append(f"{indent}await _pycode_pip({args!r})")
+        elif sigil == "%" and name == "matplotlib":
+            out.append(f"{indent}pass  # charts show automatically in pycode")
+        elif sigil == "%" and name == "time":
+            out.append(f"{indent}_pycode_t0 = __import__('time').perf_counter(); {rest.strip()}; print(f'Wall time: {{(__import__(\"time\").perf_counter() - _pycode_t0) * 1000:.1f}} ms')")
+        elif sigil == "%" and name == "timeit":
+            out.append(f"{indent}_pycode_timeit({rest.strip()!r}, globals())")
+        elif sigil == "!":
+            out.append(f"{indent}print('Shell commands with ! only support pip in notebooks. Use the terminal for other commands.')")
+        else:
+            out.append(f"{indent}raise NotImplementedError('pycode notebooks support %pip, %%sql, %time, %%time, %timeit and %matplotlib. %{name} isn\\'t supported.')")
+    return "\n".join(out), None
+
+
+_hint_fallback = [None]
+
+
 async def run_cell(nb, code):
     """Runs one notebook cell; the last expression is displayed. Returns True on success."""
     ns = _namespaces.setdefault(nb, _new_namespace(nb))
+    ns.setdefault("_pycode_pip", _pycode_pip)
+    ns.setdefault("_pycode_timeit", _timeit)
+    _hint_fallback[0] = ns
     _cell_counter[0] += 1
     filename = f"<cell {_cell_counter[0]}>"
-    _register_source(filename, code)
     nb_dir = os.path.dirname(nb) or WORKSPACE
     old_cwd = os.getcwd()
+    _in_cell[0] = True
+    started = None
     try:
         if os.path.isdir(nb_dir):
             os.chdir(nb_dir)
+        code, cell_magic = _translate_magics(code)
+        if cell_magic and cell_magic[0] == "sql":
+            value = _sql_cell(nb, ns, cell_magic[1], code)
+            if value is not None:
+                _emit("result", {"data": _mime_bundle(value)})
+            return True
+        if cell_magic and cell_magic[0] == "time":
+            import time as _time
+
+            started = _time.perf_counter()
+        elif cell_magic:
+            raise NotImplementedError(f"pycode notebooks support %%sql and %%time cells; %%{cell_magic[0]} isn't supported.")
+        _register_source(filename, code)
         tree = ast.parse(code, filename=filename, mode="exec")
         last = None
         if tree.body and isinstance(tree.body[-1], ast.Expr):
@@ -454,6 +600,11 @@ async def run_cell(nb, code):
         _report(e)
         return False
     finally:
+        if started is not None:
+            import time as _time
+
+            print(f"Wall time: {(_time.perf_counter() - started) * 1000:.1f} ms")
+        _in_cell[0] = False
         _show_figures()
         sys.stdout.flush()
         sys.stderr.flush()
@@ -463,8 +614,43 @@ async def run_cell(nb, code):
             pass
 
 
+async def run_check(nb, code):
+    """Runs an exercise's hidden check against the notebook's variables.
+    Returns JSON {ok, message}. The check uses `assert`s; their messages are shown."""
+    ns = _namespaces.get(nb)
+    if ns is None:
+        return json.dumps({"ok": False, "message": "Run your code first, then press Check."})
+    env = dict(ns)
+    nb_dir = os.path.dirname(nb) or WORKSPACE
+    old_cwd = os.getcwd()
+    try:
+        if os.path.isdir(nb_dir):
+            os.chdir(nb_dir)
+        await _execute(compile(code, "<check>", "exec", flags=FLAGS), env)
+        return json.dumps({"ok": True, "message": ""})
+    except AssertionError as e:
+        return json.dumps({"ok": False, "message": str(e) or "Not quite yet. Check your answer and try again."})
+    except NameError as e:
+        m = re.search(r"name '([^']+)'", str(e))
+        name = m.group(1) if m else "?"
+        return json.dumps({"ok": False, "message": f"There's no variable called `{name}` yet. Store your answer in `{name}` and run the cell."})
+    except BaseException as e:  # noqa: BLE001
+        return json.dumps({"ok": False, "message": f"The check couldn't run your answer: {type(e).__name__}: {e}"})
+    finally:
+        try:
+            os.chdir(old_cwd)
+        except OSError:
+            pass
+
+
 def restart(nb):
     _namespaces.pop(nb, None)
+    con = _sql_connections.pop(nb, None)
+    if con is not None:
+        try:
+            con.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 # ---------------------------------------------------------------- scripts
@@ -559,7 +745,23 @@ def repl_start():
     global _console
     import code
 
-    _console = code.InteractiveConsole({"__name__": "__console__", "__builtins__": builtins})
+    class _Console(code.InteractiveConsole):
+        def _explain(self):
+            exc = getattr(sys, "last_exc", None) or getattr(sys, "last_value", None)
+            hint = _hint(exc) if exc is not None and "_hint" in globals() else None
+            if hint:
+                plain = re.sub(r"`([^`]*)`", "\x1b[1m\\1\x1b[22m", hint)
+                sys.stderr.write(f"\x1b[36m\x1b[1mHint:\x1b[22m {plain}\x1b[0m\n")
+
+        def showtraceback(self):
+            super().showtraceback()
+            self._explain()
+
+        def showsyntaxerror(self, filename=None, **kwargs):
+            super().showsyntaxerror(filename, **kwargs)
+            self._explain()
+
+    _console = _Console({"__name__": "__console__", "__builtins__": builtins})
     return f"Python {sys.version.split()[0]} (pycode, running in your browser)\nType exit() or press Ctrl+D to leave."
 
 

@@ -26,6 +26,15 @@
     document.documentElement.dataset.theme = app.settings.theme;
   });
   $effect(() => {
+    document.documentElement.classList.toggle('present', app.settings.present);
+  });
+
+  function togglePresent() {
+    app.settings.present = !app.settings.present;
+    app.saveSettings();
+    app.toast('info', app.settings.present ? 'Presentation mode: larger text everywhere. Press Ctrl+Alt+P to switch back.' : 'Presentation mode off.');
+  }
+  $effect(() => {
     if (app.prompt) promptValue = app.prompt.value;
   });
 
@@ -63,6 +72,11 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'p') {
+      e.preventDefault();
+      togglePresent();
+      return;
+    }
     if (e.ctrlKey && (e.key === '`' || e.code === 'Backquote')) {
       e.preventDefault();
       if (app.panelOpen && app.panel === 'terminal') app.panelOpen = false;
@@ -96,6 +110,7 @@
       {#if installPrompt}
         <button class="rail-btn" onclick={async () => { await installPrompt.prompt(); installPrompt = null; }} title="Install pycode as an app"><Icon name="install" size={20} /></button>
       {/if}
+      <button class="rail-btn" class:on={app.settings.present} onclick={togglePresent} title="Presentation mode: large text for projecting (Ctrl+Alt+P)"><Icon name="display" size={20} /></button>
       <button class="rail-btn" onclick={toggleTheme} title="Switch theme"><Icon name={app.settings.theme === 'dark' ? 'sun' : 'moon'} size={20} /></button>
       <button class="rail-btn" class:on={app.sideOpen && app.side === 'help'} onclick={() => showSide('help')} title="Settings & help"><Icon name="settings" size={20} /></button>
     </nav>

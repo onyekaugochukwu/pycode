@@ -12,13 +12,15 @@ function csv(columns: string[], rows: unknown[][]): string {
   return [columns.join(','), ...rows.map((r) => r.map(cell).join(','))].join('\n') + '\n';
 }
 
-function notebook(cells: { type: 'code' | 'markdown'; source: string }[]): string {
+type SampleCell = { type: 'code' | 'markdown'; source: string; check?: string; hint?: string };
+
+function notebook(cells: SampleCell[]): string {
   return JSON.stringify(
     {
       cells: cells.map((c, i) => ({
         cell_type: c.type,
         id: `cell${i + 1}`,
-        metadata: {},
+        metadata: c.check ? { pycode: { exercise: { check: c.check, ...(c.hint ? { hint: c.hint } : {}) } } } : {},
         source: c.source.split(/(?<=\n)/),
         ...(c.type === 'code' ? { execution_count: null, outputs: [] } : {}),
       })),
@@ -81,8 +83,78 @@ revenue = lines.groupby("category")["revenue"].sum().sort_values()
 revenue`,
     },
     { type: 'code', source: `import matplotlib.pyplot as plt\n\nrevenue.plot(kind="barh", title="Revenue by category (naira)")\nplt.tight_layout()\nplt.show()` },
-    { type: 'markdown', source: `## Try it yourself\n\n1. Which payment method is used most? (Hint: \`data/payments.csv\`)\n2. What is the average order delivery fee per state?` },
-    { type: 'code', source: `` },
+    {
+      type: 'markdown',
+      source: `## Try it yourself
+
+Each exercise has a **Check** button: write your answer in the cell, then press Check.
+
+**Exercise 1.** Which payment method is used most? Store its name in a variable called \`top_method\`. (The data is in \`../data/payments.csv\`.)`,
+    },
+    {
+      type: 'code',
+      source: `payments = pd.read_csv("../data/payments.csv")\n\ntop_method = ...\ntop_method`,
+      hint: 'Use `value_counts()` on the `method` column, then `.idxmax()` (or `.index[0]`) to get the most common one.',
+      check: `_expected = pd.read_csv("../data/payments.csv")["method"].value_counts().idxmax()
+assert top_method is not ..., "Replace the ... with your answer."
+assert isinstance(top_method, str), f"top_method should be the method's name (text), but it's a {type(top_method).__name__}."
+assert top_method == _expected, f"\`{top_method}\` isn't the most used payment method. Count how often each method appears."
+`,
+    },
+    {
+      type: 'markdown',
+      source: `**Exercise 2.** What is the average delivery fee per state? Orders are in \`orders.csv\`; each customer's state is in \`customers.csv\`. Store the result in \`fee_by_state\`: one average per state.`,
+    },
+    {
+      type: 'code',
+      source: `orders = pd.read_csv("../data/orders.csv")\n\nfee_by_state = ...\nfee_by_state`,
+      hint: 'Merge `orders` with `customers[["customer_id", "state"]]` on `customer_id`, then `groupby("state")["delivery_fee"].mean()`.',
+      check: `_o = pd.read_csv("../data/orders.csv").merge(pd.read_csv("../data/customers.csv")[["customer_id", "state"]], on="customer_id")
+_expected = _o.groupby("state")["delivery_fee"].mean()
+assert fee_by_state is not ..., "Replace the ... with your answer."
+assert hasattr(fee_by_state, "index") and hasattr(fee_by_state, "sort_index"), "fee_by_state should be a pandas Series: one average per state."
+assert set(fee_by_state.index) == set(_expected.index), f"fee_by_state should have one row for each of the {len(_expected)} states."
+assert ((fee_by_state.sort_index() - _expected.sort_index()).abs() < 0.01).all(), "The averages don't match yet. Did you use mean() on delivery_fee?"
+`,
+    },
+  ]);
+
+  files['notebooks/02_sql_with_duckdb.ipynb'] = notebook([
+    {
+      type: 'markdown',
+      source: `# SQL in a notebook
+
+Start a cell with **%%sql** to write SQL instead of Python. It runs on DuckDB, right here in your browser:
+
+- query CSV and Parquet files by putting their path in quotes, and
+- query any pandas or Polars DataFrame in this notebook by its variable name.
+
+Write \`%%sql name\` to also store the result in a variable.`,
+    },
+    { type: 'code', source: `%%sql\nSELECT state, COUNT(*) AS customers\nFROM '../data/customers.csv'\nGROUP BY state\nORDER BY customers DESC\nLIMIT 5` },
+    { type: 'markdown', source: `Mix Python and SQL: load a DataFrame in Python, then query it by name.` },
+    { type: 'code', source: `import pandas as pd\n\nproducts = pd.read_csv("../data/products.csv")\nproducts.head(3)` },
+    {
+      type: 'code',
+      source: `%%sql by_category\nSELECT category, COUNT(*) AS products, ROUND(AVG(unit_price)) AS avg_price\nFROM products\nGROUP BY category\nORDER BY avg_price DESC`,
+    },
+    { type: 'code', source: `# The result of the cell above is now a pandas DataFrame\nby_category.plot(kind="bar", x="category", y="avg_price", legend=False, title="Average price by category")` },
+    {
+      type: 'markdown',
+      source: `**Exercise.** Write a \`%%sql top_customers\` cell that lists the 5 customers who placed the most orders, with columns \`customer_id\` and \`orders\`, most orders first.`,
+    },
+    {
+      type: 'code',
+      source: `%%sql top_customers\n-- your query here\n`,
+      hint: 'Use `FROM \'../data/orders.csv\'`, `GROUP BY customer_id`, `COUNT(*) AS orders`, `ORDER BY orders DESC` and `LIMIT 5`.',
+      check: `import pandas as _pd
+_o = _pd.read_csv("../data/orders.csv")
+_expected = _o.groupby("customer_id").size().sort_values(ascending=False)
+assert list(top_customers.columns)[:2] == ["customer_id", "orders"], f"Name the columns customer_id and orders (you have: {', '.join(map(str, top_customers.columns))})."
+assert len(top_customers) == 5, f"List exactly 5 customers (you have {len(top_customers)}). Use LIMIT 5."
+assert list(top_customers["orders"]) == list(_expected.head(5)), "The order counts aren't the top 5 yet. Did you sort with ORDER BY orders DESC?"
+`,
+    },
   ]);
 
   files['examples/stats.py'] = `"""Small helper functions, used by test_stats.py."""

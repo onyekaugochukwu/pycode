@@ -79,4 +79,5 @@ import '../../node_modules/monaco-editor/esm/vs/base/browser/ui/codicons/codicon
 import 'monaco-editor/languages/definitions/python/register.js';
 import 'monaco-editor/languages/definitions/markdown/register.js';
 import 'monaco-editor/languages/definitions/ini/register.js';
+import 'monaco-editor/languages/definitions/sql/register.js';
 export * from 'monaco-editor/editor/editor.api.js';

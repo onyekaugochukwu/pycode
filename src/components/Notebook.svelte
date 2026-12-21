@@ -22,7 +22,72 @@
     editing: boolean;
     metadata: Record<string, unknown>;
     input: { id: number; prompt: string; value: string } | null;
+    /** Latest exercise check result. */
+    checking?: boolean;
+    checkResult?: { ok: boolean; message: string } | null;
+    showHint?: boolean;
   }
+
+  interface Exercise {
+    check: string;
+    hint?: string;
+    passed?: boolean;
+  }
+  const exerciseOf = (c: Cell): Exercise | undefined => (c.metadata.pycode as { exercise?: Exercise } | undefined)?.exercise;
+  function setExercise(c: Cell, ex: Exercise | undefined) {
+    const pycode = { ...((c.metadata.pycode as object) ?? {}) } as Record<string, unknown>;
+    if (ex) pycode.exercise = ex;
+    else delete pycode.exercise;
+    c.metadata = { ...c.metadata, pycode };
+    if (!Object.keys(pycode).length) {
+      const { pycode: _, ...rest } = c.metadata;
+      c.metadata = rest;
+    }
+  }
+  /** Editor models for exercise check code (kept outside reactive state). */
+  const checkModels = new Map<string, monaco.editor.ITextModel>();
+  function checkModelFor(c: Cell) {
+    const existing = checkModels.get(c.id);
+    if (existing) return existing;
+    const m = monaco.editor.createModel(exerciseOf(c)?.check ?? '', 'python', monaco.Uri.parse(`cell:${path}?check-${c.id}`));
+    m.onDidChangeContent(() => {
+      const ex = exerciseOf(c);
+      if (ex) setExercise(c, { ...ex, check: m.getValue(), passed: false });
+      markDirty();
+    });
+    checkModels.set(c.id, m);
+    return m;
+  }
+  function toggleExercise(c: Cell) {
+    if (exerciseOf(c)) {
+      if (!window.confirm('Remove the exercise check from this cell?')) return;
+      setExercise(c, undefined);
+      checkModels.get(c.id)?.dispose();
+      checkModels.delete(c.id);
+    } else {
+      setExercise(c, { check: '# Use assert to check the answer, e.g.\n# assert answer == 42, "Not quite: try again"\n' });
+    }
+    markDirty();
+  }
+  async function check(c: Cell) {
+    const ex = exerciseOf(c);
+    if (!ex) return;
+    c.checking = true;
+    c.checkResult = null;
+    try {
+      const ok = await runCell(c);
+      c.checkResult = ok ? await python.call('runCheck', path, ex.check) : { ok: false, message: 'Your code has an error. Fix it first, then press Check again.' };
+      if (!!ex.passed !== !!c.checkResult?.ok) {
+        setExercise(c, { ...ex, passed: !!c.checkResult?.ok });
+        markDirty();
+      }
+    } catch (e: any) {
+      c.checkResult = { ok: false, message: String(e?.message ?? e) };
+    } finally {
+      c.checking = false;
+    }
+  }
+  const checkMd = (s: string) => DOMPurify.sanitize(marked.parseInline(s) as string);
 
   let cells = $state<Cell[]>([]);
   let meta: Record<string, unknown> = {};
@@ -41,8 +106,17 @@
 
   function makeCell(type: Cell['type'], source = '', extra: Partial<Cell> = {}): Cell {
     const id = extra.id ?? newId();
-    const model = monaco.editor.createModel(source, type === 'code' ? 'python' : 'markdown', monaco.Uri.parse(`cell:${path}?${id}`));
-    model.onDidChangeContent(() => markDirty());
+    const langOf = (text: string) => (type !== 'code' ? 'markdown' : /^\s*%%sql\b/.test(text) ? 'sql' : 'python');
+    const model = monaco.editor.createModel(source, langOf(source), monaco.Uri.parse(`cell:${path}?${id}`));
+    model.onDidChangeContent(() => {
+      markDirty();
+      // A cell starting with %%sql is SQL: highlight and complete it as SQL.
+      const lang = langOf(model.getValue());
+      if (lang !== model.getLanguageId()) {
+        monaco.editor.setModelLanguage(model, lang);
+        if (lang === 'sql') monaco.editor.setModelMarkers(model, 'ruff', []);
+      }
+    });
     return { id, type, model, outputs: [], count: null, running: false, queued: false, editing: type !== 'markdown' || !source, metadata: {}, input: null, ...extra };
   }
 
@@ -249,7 +323,7 @@
         if (last?.output_type === 'stream' && last.name === e.data.name) last.text += e.data.text;
         else cell.outputs.push({ output_type: 'stream', name: e.data.name, text: e.data.text });
       } else if (e.event === 'display') {
-        cell.outputs.push({ output_type: 'display_data', data: e.data.data, metadata: {} });
+        cell.outputs.push({ output_type: 'display_data', data: e.data.data, metadata: e.data.metadata ?? {} });
       } else if (e.event === 'result') {
         cell.outputs.push({ output_type: 'execute_result', data: e.data.data, metadata: {}, execution_count: counter + 1 });
       } else if (e.event === 'error') {
@@ -269,6 +343,7 @@
     if (saveTimer && app.settings.autoSave) save();
     clearTimeout(saveTimer);
     for (const c of cells) c.model.dispose();
+    for (const m of checkModels.values()) m.dispose();
   });
 
   function onKey(e: KeyboardEvent) {
@@ -279,6 +354,8 @@
   }
 
   const running = $derived(cells.some((c) => c.running || c.queued));
+  const exercises = $derived(cells.filter((c) => exerciseOf(c)));
+  const done = $derived(exercises.filter((c) => exerciseOf(c)?.passed).length);
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -297,6 +374,9 @@
     <button class="btn ghost small" onclick={() => restart(false)} title="Forget all variables"><Icon name="refresh" size={13} /> Restart</button>
     <button class="btn ghost small" onclick={clearOutputs}>Clear outputs</button>
     <span class="grow"></span>
+    {#if exercises.length}
+      <span class="progress" title="Exercises you've checked successfully"><Icon name="check" size={13} /> {done}/{exercises.length} exercises</span>
+    {/if}
     <span class="kernel"><span class="dot" class:ready={app.status === 'ready' && !running} class:loading={app.status === 'starting' || running}></span>Python {app.pythonVersion}</span>
   </div>
 
@@ -305,7 +385,8 @@
       <div class="nb-error">{error}</div>
     {/if}
     {#each cells as cell, i (cell.id)}
-      <div class="cell" class:focused={focused === cell.id} class:code={cell.type === 'code'} onfocusin={() => (focused = cell.id)} role="group">
+      {@const ex = cell.type === 'code' ? exerciseOf(cell) : undefined}
+      <div class="cell" class:focused={focused === cell.id} class:code={cell.type === 'code'} class:exercise={!!ex} onfocusin={() => (focused = cell.id)} role="group">
         <div class="gutter">
           {#if cell.type === 'code'}
             <button class="run" onclick={() => runCell(cell)} disabled={app.status !== 'ready'} title="Run cell (Shift+Enter)">
@@ -315,6 +396,15 @@
           {/if}
         </div>
         <div class="body">
+          {#if ex}
+            <div class="exbar">
+              <span class="extag"><Icon name="book" size={12} /> Exercise{#if ex.passed}<span class="passed"> · done ✓</span>{/if}</span>
+              <span class="grow"></span>
+              {#if ex.hint}<button class="btn ghost small" onclick={() => (cell.showHint = !cell.showHint)}>{cell.showHint ? 'Hide hint' : 'Show hint'}</button>{/if}
+              <button class="btn small primary" onclick={() => check(cell)} disabled={app.status !== 'ready' || cell.checking}>{cell.checking ? 'Checking…' : 'Check'}</button>
+            </div>
+            {#if cell.showHint && ex.hint}<div class="exhint">{@html checkMd(ex.hint)}</div>{/if}
+          {/if}
           {#if cell.type === 'markdown' && !cell.editing}
             <div class="markdown" ondblclick={() => (cell.editing = true)} role="document">{@html md(cell.model.getValue())}</div>
           {:else}
@@ -329,6 +419,20 @@
                 app.notebook = path;
               }}
             />
+          {/if}
+          {#if ex && cell.checkResult}
+            <div class="result" class:ok={cell.checkResult.ok}>
+              {#if cell.checkResult.ok}<b>✓ Correct!</b> Well done.{:else}<b>✗</b> {@html checkMd(cell.checkResult.message)}{/if}
+            </div>
+          {/if}
+          {#if ex && app.settings.teacher}
+            <div class="teacher">
+              <div class="tlabel">Check code <small>(runs after the student's code; use <code>assert</code>. Visible to you because Teacher tools are on.)</small></div>
+              <CellEditor model={checkModelFor(cell)} language="python" onRun={() => check(cell)} />
+              <label class="tlabel">Hint for students <small>(optional, Markdown)</small>
+                <input value={ex.hint ?? ''} oninput={(e) => { setExercise(cell, { ...ex, hint: (e.currentTarget as HTMLInputElement).value || undefined }); markDirty(); }} />
+              </label>
+            </div>
           {/if}
           {#if cell.outputs.length || cell.input}
             <div class="outputs">
@@ -350,6 +454,9 @@
           <button onclick={() => move(cell, -1)} disabled={i === 0} title="Move up">↑</button>
           <button onclick={() => move(cell, 1)} disabled={i === cells.length - 1} title="Move down">↓</button>
           <button onclick={() => toggleType(cell)} title="Switch between code and markdown">{cell.type === 'code' ? 'M↓' : '{ }'}</button>
+          {#if app.settings.teacher && cell.type === 'code'}
+            <button class:on={!!ex} onclick={() => toggleExercise(cell)} title={ex ? 'Remove the exercise check' : 'Make this cell an exercise with a Check button'}><Icon name="book" size={12} /></button>
+          {/if}
           <button onclick={() => remove(cell)} title="Delete cell"><Icon name="trash" size={12} /></button>
         </div>
       </div>
@@ -398,6 +505,87 @@
     align-items: center;
     font-size: 12px;
     color: var(--text-dim);
+  }
+  .progress {
+    display: flex;
+    gap: 5px;
+    align-items: center;
+    font-size: 12px;
+    color: var(--ok);
+    margin-right: 10px;
+  }
+  .exbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+  .extag {
+    display: inline-flex;
+    gap: 5px;
+    align-items: center;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #c792ea;
+  }
+  .passed {
+    color: var(--ok);
+  }
+  .exhint {
+    font-size: 13px;
+    padding: 6px 10px;
+    margin-bottom: 6px;
+    border-radius: 6px;
+    background: var(--input-bg);
+    color: var(--text-dim);
+  }
+  .result {
+    margin-top: 6px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    line-height: 1.45;
+    border-left: 3px solid var(--danger);
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
+  }
+  .result.ok {
+    border-left-color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 12%, transparent);
+  }
+  .result :global(code) {
+    font-family: var(--mono);
+    font-size: 12.5px;
+  }
+  .teacher {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border: 1px dashed #c792ea;
+    border-radius: 8px;
+  }
+  .tlabel {
+    display: block;
+    font-size: 12px;
+    font-weight: 600;
+    color: #c792ea;
+    margin: 2px 0 4px;
+  }
+  .tlabel small {
+    font-weight: 400;
+    color: var(--text-dim);
+  }
+  .tlabel input {
+    display: block;
+    width: 100%;
+    margin-top: 4px;
+    font: inherit;
+    font-weight: 400;
+    font-size: 13px;
+    padding: 5px 8px;
+  }
+  .cell.exercise {
+    border-color: color-mix(in srgb, #c792ea 40%, transparent);
   }
   .cells {
     flex: 1;
@@ -539,6 +727,9 @@
     padding: 3px 0;
     border-radius: 4px;
     font-family: var(--mono);
+  }
+  .tools button.on {
+    color: #c792ea;
   }
   .tools button:hover:not(:disabled) {
     color: var(--text);

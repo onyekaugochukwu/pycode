@@ -8,6 +8,7 @@ import './worker-env';
 import { loadPyodide, type PyodideAPI } from 'pyodide';
 import createPyodideModule from 'pyodide/pyodide.asm.mjs';
 import kernelSource from './kernel.py?raw';
+import hintsSource from './hints.py?raw';
 import { createStorage } from './storage';
 
 type Msg = { type: 'call'; id: number; method: string; args: any[] } | { type: 'asset-reply'; id: number; bytes?: Uint8Array; error?: string } | { type: 'input-reply'; id: number; text: string | null };
@@ -160,6 +161,7 @@ sys.modules["_pycode"] = _m
 _m
 `);
   py.runPython(`exec(compile(${JSON.stringify(kernelSource)}, "<pycode-kernel>", "exec"), _m.__dict__)`, { globals: py.toPy({ _m: mod }) as any });
+  py.runPython(`exec(compile(${JSON.stringify(hintsSource)}, "<pycode-kernel>", "exec"), _m.__dict__)`, { globals: py.toPy({ _m: mod }) as any });
   kernel = mod;
 }
 
@@ -336,10 +338,20 @@ const handlers: Record<string, (...args: any[]) => any> = {
   },
   async runCell(nb: string, code: string, t: string) {
     return withTarget(t, async () => {
-      await loadImports(code);
+      let imports = code;
+      if (/^\s*%%sql\b/.test(code)) imports = 'import duckdb\nimport pandas\n';
+      else if (/^\s*[%!]pip3?\b/m.test(code)) imports += '\nimport micropip\n';
+      await loadImports(imports.replace(/^\s*[%!].*$/gm, ''));
       return await call('run_cell', nb, code);
     });
   },
+  async runCheck(nb: string, code: string) {
+    return withTarget(`check:${nb}`, async () => {
+      await loadImports(code);
+      return JSON.parse(await call('run_check', nb, code));
+    });
+  },
+  sqlSchema: (nb: string) => JSON.parse(kernel.sql_schema(nb)),
   restartNotebook(nb: string) {
     kernel.restart(nb);
   },

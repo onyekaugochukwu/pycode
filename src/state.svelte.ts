@@ -17,6 +17,10 @@ export interface Settings {
   fontSize: number;
   autoSave: boolean;
   formatOnSave: boolean;
+  /** Shows tools for writing exercise checks in notebooks. */
+  teacher: boolean;
+  /** Large text everywhere, for projecting in class. */
+  present: boolean;
 }
 
 export interface Toast {
@@ -99,7 +103,7 @@ class AppState {
   side = $state<'explorer' | 'help'>('explorer');
   panelOpen = $state(true);
   panel = $state<'terminal' | 'plots' | 'variables' | 'problems'>('terminal');
-  settings = $state<Settings>(load('settings', { theme: 'dark', fontSize: 14, autoSave: true, formatOnSave: false }));
+  settings = $state<Settings>(load('settings', { theme: 'dark', fontSize: 14, autoSave: true, formatOnSave: false, teacher: false, present: false }));
   problems = $state<Record<string, Problem[]>>({});
   toasts = $state<Toast[]>([]);
   prompt = $state<Prompt | null>(null);
@@ -117,6 +121,11 @@ class AppState {
   updateReady = $state<null | (() => void)>(null);
 
   private toastId = 0;
+
+  /** Editor text size, larger in presentation mode. */
+  get fontSize() {
+    return this.settings.present ? Math.max(20, this.settings.fontSize + 6) : this.settings.fontSize;
+  }
 
   get activeTab() {
     return this.tabs.find((t) => t.path === this.active);
@@ -353,6 +362,21 @@ class AppState {
     this.persistTabs();
     this.toast('success', `Restored ${n} file${n === 1 ? '' : 's'} from ${file.name}.${replace ? ' Your previous files are in the recycle bin.' : ''}`);
     this.refreshStorage();
+  }
+
+  /** Adds any sample files that are missing (never overwrites the student's files). */
+  async addSamples() {
+    let n = 0;
+    for (const [rel, content] of Object.entries(sampleFiles())) {
+      const p = `${ROOT}/${rel}`;
+      if (!(await python.call('exists', p))) {
+        await python.call('write', p, content);
+        n++;
+      }
+    }
+    await this.refreshAll();
+    await this.refresh(ROOT);
+    this.toast('success', n ? `Added ${n} sample file${n === 1 ? '' : 's'}.` : 'You already have all the sample files.');
   }
 
   /** Asks the browser not to clear pycode's files when the disk is nearly full. */

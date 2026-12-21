@@ -39,6 +39,9 @@
     </label>
     <label class="row check"><input type="checkbox" bind:checked={app.settings.autoSave} onchange={() => app.saveSettings()} /> Save files automatically</label>
     <label class="row check"><input type="checkbox" bind:checked={app.settings.formatOnSave} onchange={() => app.saveSettings()} /> Format Python files when saving (Ruff)</label>
+    <label class="row check"><input type="checkbox" bind:checked={app.settings.present} onchange={() => app.saveSettings()} /> Presentation mode: large text for projecting (Ctrl+Alt+P)</label>
+    <label class="row check"><input type="checkbox" bind:checked={app.settings.teacher} onchange={() => app.saveSettings()} /> Teacher tools: write exercise checks in notebooks</label>
+    <button class="btn small" onclick={() => app.addSamples()}>Add the sample notebooks and data</button>
   </section>
 
   <section>

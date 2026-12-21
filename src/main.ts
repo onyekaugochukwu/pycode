@@ -4,6 +4,7 @@ import App from './App.svelte';
 import { app } from './state.svelte';
 import { python } from './python/client';
 import { navigation } from './editor/setup';
+import { registerSqlCompletions } from './editor/sql';
 import { revealers } from './editor/models';
 import { terminal } from './terminal/instance';
 
@@ -12,6 +13,7 @@ navigation.open = (path, line, column) => {
   app.open(path);
   setTimeout(() => revealers.get(path)?.(line, column), 300);
 };
+registerSqlCompletions();
 mount(App, { target: document.getElementById('app')! });
 app.start();
 
