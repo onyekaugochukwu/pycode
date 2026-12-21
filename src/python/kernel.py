@@ -112,7 +112,7 @@ def _mime_bundle(obj):
                 if isinstance(bundle, tuple):
                     bundle = bundle[0]
                 for k, v in (bundle or {}).items():
-                    if k == "application/vnd.plotly.v1+json" or re.fullmatch(r"application/vnd\.vega(lite)?\.v\d+\+json", k):
+                    if k == "application/vnd.plotly.v1+json" or re.fullmatch(r"application/vnd\.vega(lite)?\.v\d+[+.]json", k):
                         data[k] = v
                     elif k in ("text/html", "image/png", "image/svg+xml") and k not in data:
                         data[k] = v

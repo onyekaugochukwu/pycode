@@ -12,7 +12,7 @@
   import Chart from './Chart.svelte';
   import ScriptFrame from './ScriptFrame.svelte';
 
-  const vegaKey = (d: Record<string, unknown>) => Object.keys(d).find((k) => /^application\/vnd\.vega(lite)?\.v\d+\+json$/.test(k));
+  const vegaKey = (d: Record<string, unknown>) => Object.keys(d).find((k) => /^application\/vnd\.vega(lite)?\.v\d+[+.]json$/.test(k));
 
   let { output }: { output: NbOutput } = $props();
 

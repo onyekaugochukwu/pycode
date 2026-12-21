@@ -31,7 +31,7 @@
 
   /* ---- plots from scripts ---- */
   let plots = $state<Record<string, any>[]>([]);
-  const vegaKey = (d: Record<string, unknown>) => Object.keys(d).find((k) => /^application\/vnd\.vega(lite)?\.v\d+\+json$/.test(k));
+  const vegaKey = (d: Record<string, unknown>) => Object.keys(d).find((k) => /^application\/vnd\.vega(lite)?\.v\d+[+.]json$/.test(k));
   figureListeners.add((data) => {
     if (data['image/png'] || data['application/vnd.plotly.v1+json'] || vegaKey(data)) {
       plots = [data, ...plots].slice(0, 20);
