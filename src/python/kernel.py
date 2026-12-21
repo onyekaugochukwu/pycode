@@ -116,8 +116,9 @@ def _mime_bundle(obj):
                         data[k] = v
                     elif k in ("text/html", "image/png", "image/svg+xml") and k not in data:
                         data[k] = v
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                # Say why instead of silently showing only the text fallback.
+                sys.stderr.write(f"Couldn't draw this {type(obj).__name__}: {type(e).__name__}: {e}\n")
         if not data and hasattr(obj, "savefig") and hasattr(obj, "get_axes"):
             buf = io.BytesIO()
             obj.savefig(buf, format="png", bbox_inches="tight", dpi=100)
