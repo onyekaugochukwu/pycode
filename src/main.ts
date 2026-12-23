@@ -14,13 +14,19 @@ navigation.open = (path, line, column) => {
   app.open(path);
   setTimeout(() => revealers.get(path)?.(line, column), 300);
 };
-registerSqlCompletions();
-mount(App, { target: document.getElementById('app')! });
-app.start();
+const runnerMode = new URLSearchParams(location.search).get('pair') === 'runner';
+if (runnerMode) {
+  // PairPal (Accord) embeds pycode to run code in the host's browser: no window, no samples.
+  void import('./pair/runner');
+} else {
+  registerSqlCompletions();
+  mount(App, { target: document.getElementById('app')! });
+  app.start();
+}
 
 // Hosted build: the service worker makes pycode work offline and enables
 // clean Ctrl+C / input() (it marks the page cross-origin isolated).
-if (import.meta.env.MODE !== 'single' && 'serviceWorker' in navigator && location.protocol.startsWith('http') && !import.meta.env.DEV) {
+if (!runnerMode && import.meta.env.MODE !== 'single' && 'serviceWorker' in navigator && location.protocol.startsWith('http') && !import.meta.env.DEV) {
   let switching = false;
   navigator.serviceWorker.addEventListener('controllerchange', async () => {
     if (!switching) return;

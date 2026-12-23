@@ -6,6 +6,7 @@ import puppeteer from 'puppeteer-core';
 import { createServer } from 'node:http';
 import { readFileSync, writeFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
 import { resolve, join, extname } from 'node:path';
+import * as PARENT_HTTP from 'node:http';
 
 mkdirSync('test-output', { recursive: true });
 const chrome = process.env.CHROME_PATH || '/usr/bin/google-chrome';
@@ -903,6 +904,58 @@ console.log('\nWeb build over http (like GitHub Pages)');
   server.close();
 }
 
+console.log('\nRunner mode (PairPal in Accord)');
+{
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.whl': 'application/zip', '.zip': 'application/zip' };
+  const appServer = createServer((req, res) => {
+    let f = join('dist', decodeURIComponent(new URL(req.url, 'http://x').pathname));
+    if (existsSync(f) && statSync(f).isDirectory()) f = join(f, 'index.html');
+    if (!existsSync(f)) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'Content-Type': types[extname(f)] || 'application/octet-stream' });
+    res.end(readFileSync(f));
+  });
+  await new Promise((r) => appServer.listen(0, '127.0.0.1', r));
+  const runner = await runnerPage(browser, `http://127.0.0.1:${appServer.address().port}/`);
+  check('the runner says hello with its Python version', runner.ready?.lang === 'python' && /^Python 3/.test(runner.ready.version), JSON.stringify(runner.ready));
+  const a = await runner.run('a', 'x = [4, 8]\nsum(x) / len(x)');
+  check('code sent to the runner runs and its output comes back', a.some((m) => m.type === 'display' && m.data['text/plain'] === '6.0'), JSON.stringify(a).slice(0, 300));
+  const b = await runner.run('b', 'print(xx)');
+  check('errors come back with their hint', b.some((m) => m.type === 'display' && /Did you mean `x`/.test(m.data['text/markdown'] ?? '')), JSON.stringify(b).slice(0, 300));
+  await runner.close();
+  appServer.close();
+}
+
 await browser.close();
 console.log(`\n${results.length - failed}/${results.length} checks passed`);
 process.exit(failed ? 1 : 0);
+
+/** Runner mode (?pair=runner), the way Accord's PairPal embeds the app: from a page on another address. */
+async function runnerPage(browser, appUrl) {
+  const parentServer = PARENT_HTTP.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(`<!doctype html><iframe id=f src="${appUrl}?pair=runner"></iframe><script>
+      window.msgs = []; addEventListener('message', (e) => e.data?.pp === 1 && msgs.push(e.data));
+      window.send = (m) => document.getElementById('f').contentWindow.postMessage({ pp: 1, ...m }, '*');
+    </script>`);
+  });
+  await new Promise((r) => parentServer.listen(0, '127.0.0.1', r));
+  const page = await browser.newPage();
+  await page.goto(`http://127.0.0.1:${parentServer.address().port}/`);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  let ready = null;
+  for (let i = 0; i < 240 && !ready; i++) {
+    await page.evaluate(() => send({ type: 'hello' }));
+    await wait(500);
+    ready = await page.evaluate(() => msgs.find((m) => m.type === 'ready') ?? null);
+  }
+  const run = async (id, code) => {
+    await page.evaluate((id, code) => send({ type: 'run', id, code }), id, code);
+    for (let i = 0; i < 600; i++) {
+      const out = await page.evaluate((id) => (msgs.some((m) => m.type === 'done' && m.id === id) ? msgs.filter((m) => m.id === id) : null), id);
+      if (out) return out;
+      await wait(100);
+    }
+    return [];
+  };
+  return { ready, run, close: async () => (await page.close(), parentServer.close()) };
+}
