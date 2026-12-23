@@ -16,6 +16,10 @@ Python for data science in the browser, with an editor that feels like VS Code. 
 
 Python runs on [Pyodide](https://pyodide.org) (CPython compiled to WebAssembly), in a background worker so the page stays responsive.
 
+## Runner mode (PairPal)
+
+Opened as `…/pycode/?pair=runner` inside another page, pycode shows no window. It runs Python that the page sends with `postMessage` and sends every output back: printed text, tables, plots, errors with their hints, `input()` questions and `done` when it has finished. [Accord](https://github.com/onyekaugochukwu/accord)'s PairPal uses this mode to run a shared session in the host's browser. arr (R) and dbify (SQL) use the same messages; `src/pair/runner.ts` describes them. Runner files go in `/workspace/pair`, apart from the student's own files. In a frame, `input()` works in Chrome and Edge; Stop restarts Python, because frames can't be cross-origin isolated.
+
 ## Ways to open it
 
 1. **Install from GitHub Pages (recommended).** Open the site in Chrome or Edge and click the install icon in the address bar. pycode then opens from the Start menu or desktop like a normal app, and works offline.
